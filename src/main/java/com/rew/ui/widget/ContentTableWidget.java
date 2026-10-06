@@ -79,7 +79,7 @@ public class ContentTableWidget extends WidgetGroup {
 
         // 视口占满表头以下的全部空间。高度可能为负（窗口极小时），兜到 0 防止 Size 抛异常。
         int viewH = Math.max(0, height - HEADER_H);
-        this.viewport = new DraggableScrollableWidgetGroup(0, HEADER_H, width, viewH);
+        this.viewport = new ClippedScrollGroup(0, HEADER_H, width, viewH);
         this.viewport.setYScrollBarWidth(BAR_W);
         this.viewport.setYBarStyle(RewTextures.scrollTrack(), RewTextures.scrollBar());
         addWidget(this.viewport);

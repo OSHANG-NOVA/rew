@@ -46,7 +46,7 @@ public class ScrollListWidget<T> extends WidgetGroup {
 
     public ScrollListWidget(int x, int y, int width, int height) {
         super(x, y, width, height);
-        this.viewport = new DraggableScrollableWidgetGroup(0, 0, width, height);
+        this.viewport = new ClippedScrollGroup(0, 0, width, height);
         // 给列表配上可拖的滚动条：内容超出一屏时右侧出现，不超出时自动隐藏。
         // 宽度必须显式设置，否则 LDLib 默认 0，滚动条不会绘制。
         viewport.setYScrollBarWidth(BAR_W);

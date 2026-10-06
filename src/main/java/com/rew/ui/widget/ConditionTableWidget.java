@@ -51,7 +51,7 @@ public class ConditionTableWidget extends WidgetGroup {
         addWidget(new LabelWidget(2, 1, "§f条件"));
 
         int viewH = Math.max(0, height - HEADER_H);
-        this.viewport = new DraggableScrollableWidgetGroup(0, HEADER_H, width, viewH);
+        this.viewport = new ClippedScrollGroup(0, HEADER_H, width, viewH);
         this.viewport.setYScrollBarWidth(BAR_W);
         this.viewport.setYBarStyle(RewTextures.scrollTrack(), RewTextures.scrollBar());
         addWidget(this.viewport);
