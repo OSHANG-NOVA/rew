@@ -257,6 +257,17 @@ public final class VanillaRecipeStore {
         } else if (previous != null && previous.disabled != null) {
             idx.disabled = new ArrayList<>(previous.disabled);
         }
+        // 非全量保存时，把上一次的镜像条目原样继承下来。
+        // 不继承的话 pruneOrphans 会把它们当成孤Orphan删掉——用户先 /rew ss all 再 /rew ss，
+        // 一千多个镜像文件就没了，而索引里也已经不记得它们。
+        if (!full && previous != null && previous.mirrored != null) {
+            for (String mid : previous.mirrored) {
+                if (mid == null || mid.isEmpty()) continue;
+                idx.mirrored.add(mid);
+                String fp = previous.recipes == null ? null : previous.recipes.get(mid);
+                if (fp != null) idx.recipes.put(mid, fp);
+            }
+        }
 
         int written = 0;
         for (VanillaRecipeSnapshot s : snaps) {
@@ -279,6 +290,9 @@ public final class VanillaRecipeStore {
                 }
                 writeText(f, GSON.toJson(json));
                 idx.recipes.put(s.id, s.fingerprint());
+                // 这条原来只是镜像，现在被用户改过了：从镜像表里摘掉，
+                // 否则读回时会被当成「纯副本」而不注入，改动就白费了。
+                idx.mirrored.remove(s.id);
                 if (s.userAdded) {
                     idx.userAdded.add(s.id);
                 } else if (!changes) {
