@@ -7,6 +7,7 @@ import com.rew.RewConfig;
 import com.rew.RewMod;
 import com.rew.data.RecipeIndex;
 import com.rew.data.RecipeSnapshot;
+import com.rew.data.vanilla.VanillaRecipeInjector;
 import com.rew.export.KubeJsExporter;
 
 import net.minecraft.ChatFormatting;
@@ -34,6 +35,9 @@ import java.util.function.Supplier;
  * /rew save         把内存中的禁用表与草稿落盘
  * /rew kjsexpt      导出全部草稿与已改动配方为 KubeJS 脚本
  * /rew info         打印当前索引状态
+ * /rew rec          打开原版配方编辑器（2×2 / 3×3 / 熔炉 / 切石机 / 锻造台）
+ * /rew rr           热增量注入原版配方，跳过 GT 的 15.6 秒全量烘焙
+ * /rew ss           把原版配方固化到 .minecraft/rew-recipe/，下次进游戏直接读
  * </pre>
  */
 public final class RewCommands {
@@ -51,6 +55,13 @@ public final class RewCommands {
     /** 「重建 GT 配方包 + 触发服务端重载」回调，同样由客户端包注入。 */
     private static Supplier<Integer> serverReload = () -> RELOAD_UNAVAILABLE;
 
+    /** 打开原版配方列表（{@code /rew rec}）。 */
+    private static Supplier<Boolean> openVanillaRecipes = () -> false;
+    /** 原版配方热注入，返回值 = 注入条数，负数表示失败。 */
+    private static Supplier<Integer> vanillaApply = () -> -1;
+    /** 原版配方固化到硬盘，返回值 = 写出的条数，负数表示失败。 */
+    private static Supplier<Integer> vanillaSave = () -> -1;
+
     public static void setOpenEditor(Supplier<Boolean> supplier) {
         openEditor = supplier;
     }
@@ -63,6 +74,18 @@ public final class RewCommands {
         serverReload = supplier;
     }
 
+    public static void setOpenVanillaRecipes(Supplier<Boolean> supplier) {
+        openVanillaRecipes = supplier;
+    }
+
+    public static void setVanillaApply(Supplier<Integer> supplier) {
+        vanillaApply = supplier;
+    }
+
+    public static void setVanillaSave(Supplier<Integer> supplier) {
+        vanillaSave = supplier;
+    }
+
     public static <S> void register(CommandDispatcher<S> dispatcher) {
         LiteralArgumentBuilder<CommandSourceStack> root = Commands.literal("rew")
                 .executes(ctx -> openMain(ctx))
@@ -71,7 +94,10 @@ public final class RewCommands {
                 .then(Commands.literal("save").executes(ctx -> save(ctx)))
                 .then(Commands.literal("kjsexpt").executes(ctx -> kjsExport(ctx)))
                 .then(Commands.literal("kjsept").executes(ctx -> kjsExport(ctx)))
-                .then(Commands.literal("info").executes(ctx -> info(ctx)));
+                .then(Commands.literal("info").executes(ctx -> info(ctx)))
+                .then(Commands.literal("rec").executes(ctx -> openRec(ctx)))
+                .then(Commands.literal("rr").executes(ctx -> rapidApply(ctx)))
+                .then(Commands.literal("ss").executes(ctx -> solidify(ctx)));
 
         // 用户口述里出现过 /raw gtm，作为别名一并注册，避免记错命令名时找不到入口。
         LiteralArgumentBuilder<CommandSourceStack> alias = Commands.literal("raw")
@@ -186,6 +212,76 @@ public final class RewCommands {
         return 1;
     }
 
+    /**
+     * {@code /rew rec} —— 打开原版配方编辑器。
+     *
+     * <p>这是唯一一条**不碰 GT**的指令。走的是原版 {@code RecipeManager}，
+     * 与 GT 的 15.6 秒全量烘焙完全无关，所以打开和保存都很快。
+     */
+    private static int openRec(CommandContext<CommandSourceStack> ctx) {
+        if (!enabled(ctx)) return 0;
+        if (openVanillaRecipes.get()) return 1;
+        msg(ctx, "无法打开原版配方编辑器（仅客户端可用）", ChatFormatting.RED);
+        return 0;
+    }
+
+    /**
+     * {@code /rew rr} —— 热增量（rapid reload）。
+     *
+     * <p>与 {@code /rew reload} 的根本差别：
+     * <ul>
+     * <li>{@code /rew reload} 走 {@code server.reloadResources}，会 fire
+     * {@code AddPackFindersEvent}，GTCEu 在其中把全部配方重新烘焙一遍（实测 15.6 s）。</li>
+     * <li>{@code /rew rr} 走原版 {@code RecipeManager.replaceRecipes(Iterable)}，
+     * 只替换配方集合，不触碰数据包发现流程，所以是毫秒级的。</li>
+     * </ul>
+     *
+     * <p>代价：因为没走 {@code RecipeManager.apply}，GTCEu 挂在它尾部的
+     * {@code RecipeManagerMixin} 不会跑，GT 的配方查找库（{@code RecipeDB}）不刷新。
+     * 本模组这条路径只动原版配方，不动 GT 配方，所以这个代价不影响正确性。
+     */
+    private static int rapidApply(CommandContext<CommandSourceStack> ctx) {
+        if (!enabled(ctx)) return 0;
+        int injected = -1;
+        try {
+            injected = vanillaApply.get();
+        } catch (Throwable t) {
+            RewMod.LOGGER.error("[{}] 原版配方热注入失败", RewMod.MOD_ID, t);
+        }
+        if (injected < 0) {
+            msg(ctx, "热注入失败（仅单人/局域网可用，且需要世界已加载）", ChatFormatting.RED);
+            return 0;
+        }
+        msg(ctx, "已热增量注入 " + injected + " 条原版配方（未触发 GT 全量烘焙）",
+                ChatFormatting.GREEN);
+        msg(ctx, "客户端配方表已同步；若 JEI 未刷新请按 R 或重开界面", ChatFormatting.GRAY);
+        return 1;
+    }
+
+    /**
+     * {@code /rew ss} —— solidify / save-to-disk：把内存里的原版配方固化到
+     * {@code .minecraft/rew-recipe/}。
+     *
+     * <p>该目录**本身就是一份合法数据包**（含 {@code pack.mcmeta}），
+     * 下次进游戏检测到没有改动就直接从硬盘读，不再重新构造。
+     */
+    private static int solidify(CommandContext<CommandSourceStack> ctx) {
+        if (!enabled(ctx)) return 0;
+        int saved = -1;
+        try {
+            saved = vanillaSave.get();
+        } catch (Throwable t) {
+            RewMod.LOGGER.error("[{}] 原版配方固化失败", RewMod.MOD_ID, t);
+        }
+        if (saved < 0) {
+            msg(ctx, "固化失败，详见日志", ChatFormatting.RED);
+            return 0;
+        }
+        msg(ctx, "已固化 " + saved + " 条原版配方 → .minecraft/rew-recipe/", ChatFormatting.GREEN);
+        msg(ctx, "下次进游戏只会比对增量，没有新增时直接读硬盘", ChatFormatting.GRAY);
+        return 1;
+    }
+
     private static int info(CommandContext<CommandSourceStack> ctx) {
         RecipeIndex index = RecipeIndex.get();
         msg(ctx, "Recipe Editor Workshop v" + RewMod.modVersion(), ChatFormatting.AQUA);
@@ -194,6 +290,17 @@ public final class RewCommands {
                 ChatFormatting.GRAY);
         msg(ctx, "  上次扫描耗时 " + index.lastScanMillis() + " ms", ChatFormatting.GRAY);
         msg(ctx, "  数据目录 config/rew/", ChatFormatting.GRAY);
+        int vanilla = VanillaRecipeInjector.recipes().size();
+        int effective = 0;
+        for (var s : VanillaRecipeInjector.all()) {
+            if (VanillaRecipeInjector.isEffective(s)) effective++;
+        }
+        msg(ctx, "  原版配方 内存 " + vanilla + " 条（生效 " + effective + "）/ 禁用 "
+                + VanillaRecipeInjector.disabledIds().size() + " 条 → .minecraft/rew-recipe/",
+                ChatFormatting.GRAY);
+        msg(ctx, "  /rew rec 原版配方编辑（2×2 / 3×3 / 熔炉等）", ChatFormatting.DARK_AQUA);
+        msg(ctx, "  /rew rr  热增量注入原版配方，跳过 GT 全量烘焙", ChatFormatting.DARK_AQUA);
+        msg(ctx, "  /rew ss  固化原版配方到硬盘，下次进游戏直接读", ChatFormatting.DARK_AQUA);
         return 1;
     }
 

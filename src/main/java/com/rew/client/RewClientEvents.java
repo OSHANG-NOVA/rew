@@ -4,10 +4,13 @@ import com.rew.RewMod;
 import com.rew.command.RewCommands;
 import com.rew.data.GtRecipeInjector;
 import com.rew.data.RecipeIndex;
+import com.rew.data.vanilla.VanillaRecipeInjector;
+import com.rew.data.vanilla.VanillaRecipeStore;
 import com.rew.i18n.RewLang;
 import com.rew.ui.GtmBrowserScreen;
 import com.rew.ui.RewEditorScreen;
 import com.rew.ui.UiOpenHelper;
+import com.rew.ui.VanillaRecipeListScreen;
 
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
@@ -44,6 +47,9 @@ public final class RewClientEvents {
         RewCommands.setOpenEditor(RewClientEvents::openEditor);
         RewCommands.setOpenGtmBrowser(RewClientEvents::openGtmBrowser);
         RewCommands.setServerReload(RewClientEvents::reloadServer);
+        RewCommands.setOpenVanillaRecipes(RewClientEvents::openVanillaRecipes);
+        RewCommands.setVanillaApply(RewClientEvents::vanillaApply);
+        RewCommands.setVanillaSave(RewClientEvents::vanillaSave);
     }
 
     @SubscribeEvent
@@ -73,6 +79,78 @@ public final class RewClientEvents {
         ensureLoaded();
         UiOpenHelper.openFullScreen(new GtmBrowserScreen(), "GT 配方总览");
         return true;
+    }
+
+    /**
+     * 打开原版配方编辑器 —— {@code /rew rec}。
+     *
+     * <p>首次进入时先把「运行库里已有的原版配方」吸纳进内存，这样作者看到的是
+     * 真实存在的配方，而不是一张空表。硬盘上有同名条目时以硬盘为准（不动）。
+     */
+    public static boolean openVanillaRecipes() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null) return false;
+        VanillaRecipeInjector.loadFromDisk();
+        IntegratedServer server = mc.getSingleplayerServer();
+        if (server != null) {
+            // 吸纳要在服务端线程上读 RecipeManager，客户端线程直接读会有一致性风险。
+            // 但界面必须立刻能画出来，所以先同步吸一次（单人服务器线程此刻空闲）。
+            try {
+                VanillaRecipeInjector.absorbExisting(server);
+            } catch (Throwable t) {
+                RewMod.LOGGER.warn("[{}] 吸纳运行库原版配方失败: {}", RewMod.MOD_ID, t.toString());
+            }
+        }
+        UiOpenHelper.openFullScreen(new VanillaRecipeListScreen(), "原版配方");
+        return true;
+    }
+
+    /**
+     * 原版配方热注入 —— {@code /rew rr}。
+     *
+     * <p>必须在服务端线程执行（{@code replaceRecipes} 会改 {@code RecipeManager} 的内部表），
+     * 但指令是客户端线程调用的，所以这里「丢到服务端队列并等待」而不是直接调。
+     * 用 {@code CountDownLatch} 等一小会儿：整个替换是毫秒级的，不会卡住客户端。
+     *
+     * @return 注入条数；拿不到集成服务器时返回 -1
+     */
+    public static int vanillaApply() {
+        Minecraft mc = Minecraft.getInstance();
+        IntegratedServer server = mc.getSingleplayerServer();
+        if (server == null) return -1;
+        if (server.isSameThread()) {
+            return VanillaRecipeInjector.applyToServer(server);
+        }
+        int[] result = { -1 };
+        java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        server.execute(() -> {
+            try {
+                result[0] = VanillaRecipeInjector.applyToServer(server);
+            } catch (Throwable t) {
+                RewMod.LOGGER.error("[{}] 原版配方热注入异常", RewMod.MOD_ID, t);
+            } finally {
+                latch.countDown();
+            }
+        });
+        try {
+            // 热注入是毫秒级的，等 10 秒足够；超时说明服务端在做别的事，
+            // 这时不阻塞客户端，直接按失败返回，让作者稍后再试。
+            if (!latch.await(10, java.util.concurrent.TimeUnit.SECONDS)) {
+                RewMod.LOGGER.warn("[{}] 原版配方热注入等待超时", RewMod.MOD_ID);
+                return -1;
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return -1;
+        }
+        return result[0];
+    }
+
+    /** 原版配方固化到硬盘 —— {@code /rew ss}。纯 IO，不需要服务端线程。 */
+    public static int vanillaSave() {
+        VanillaRecipeInjector.loadFromDisk();
+        return VanillaRecipeStore.saveAll(VanillaRecipeInjector.all(),
+                VanillaRecipeInjector.disabledIds());
     }
 
     /**
