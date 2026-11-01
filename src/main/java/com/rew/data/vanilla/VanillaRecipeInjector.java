@@ -278,6 +278,11 @@ public final class VanillaRecipeInjector {
         return applyToServer(server);
     }
 
+    /** 硬盘是否已经读过（决定 {@code /rew ss} 要不要先补一次读）。 */
+    public static boolean isLoaded() {
+        return loaded;
+    }
+
     /** 打出一次基线，避免首次进入世界时被判定为「有变化」而白注入一遍。 */
     public static void markApplied() {
         lastAppliedSignature = signature();

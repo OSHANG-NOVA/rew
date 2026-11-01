@@ -148,7 +148,11 @@ public final class RewClientEvents {
 
     /** 原版配方固化到硬盘 —— {@code /rew ss}。纯 IO，不需要服务端线程。 */
     public static int vanillaSave() {
-        VanillaRecipeInjector.loadFromDisk();
+        // 只在「还没读过盘」时补一次读，绝不在已加载的状态下重读：
+        // loadFromDisk() 会 clear 掉内存，那样「改完立刻 /rew ss」就写不出东西。
+        if (!VanillaRecipeInjector.isLoaded()) {
+            VanillaRecipeInjector.loadFromDisk();
+        }
         return VanillaRecipeStore.saveAll(VanillaRecipeInjector.all(),
                 VanillaRecipeInjector.disabledIds());
     }
