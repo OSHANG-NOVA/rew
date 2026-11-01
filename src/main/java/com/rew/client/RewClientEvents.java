@@ -16,6 +16,7 @@ import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.server.IntegratedServer;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.MinecraftServer;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.client.event.RecipesUpdatedEvent;
 import net.minecraftforge.client.event.RegisterClientCommandsEvent;
@@ -50,6 +51,7 @@ public final class RewClientEvents {
         RewCommands.setOpenVanillaRecipes(RewClientEvents::openVanillaRecipes);
         RewCommands.setVanillaApply(RewClientEvents::vanillaApply);
         RewCommands.setVanillaSave(RewClientEvents::vanillaSave);
+        RewCommands.setVanillaSaveAll(RewClientEvents::vanillaSaveAll);
     }
 
     @SubscribeEvent
@@ -155,6 +157,28 @@ public final class RewClientEvents {
         }
         return VanillaRecipeStore.saveAll(VanillaRecipeInjector.all(),
                 VanillaRecipeInjector.disabledIds());
+    }
+
+    /**
+     * 原版配方全量镜像 —— {@code /rew ss all}。
+     *
+     * <p>先把当前运行库里所有能转成原版配方的条目补进内存（{@code absorbExisting}），
+     * 再以 {@code full=true} 写盘。镜像条目在索引里单独登记，不会被 {@code /rew rr} 当成覆盖注入。
+     */
+    public static int vanillaSaveAll() {
+        if (!VanillaRecipeInjector.isLoaded()) {
+            VanillaRecipeInjector.loadFromDisk();
+        }
+        MinecraftServer server = Minecraft.getInstance().getSingleplayerServer();
+        if (server != null) {
+            try {
+                VanillaRecipeInjector.absorbExisting(server);
+            } catch (Throwable t) {
+                RewMod.LOGGER.warn("[{}] 全量镜像前吸纳运行库配方失败: {}", RewMod.MOD_ID, t.toString());
+            }
+        }
+        return VanillaRecipeStore.saveAll(VanillaRecipeInjector.all(),
+                VanillaRecipeInjector.disabledIds(), true);
     }
 
     /**

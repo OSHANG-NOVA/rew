@@ -29,20 +29,21 @@ import java.util.stream.Stream;
  *
  * <h2>目录布局</h2>
  * <pre>
- * .minecraft/rew-recipe/
- * ├── pack.mcmeta                  ← 让它同时也是一个合法数据包（可手动塞进 datapacks/）
- * ├── index.json                   ← 指纹索引：id → 内容指纹，增量判定的唯一依据
- * └── data/&lt;namespace&gt;/recipes/&lt;path&gt;.json
+ * &lt;gamedir&gt;/rew-recipe/
+ * ├── index.json                  ← 指纹索引：id → 内容指纹，增量判定的唯一依据
+ * └── &lt;把 id 里的 : 与 / 换成 _&gt;.json
  * </pre>
  *
- * <p>刻意用 {@code data/<ns>/recipes/<path>.json} 而不是扁平文件名：这样整份目录
- * 结构就是标准数据包，玩家可以直接改名丢进 {@code datapacks/} 生效，不需要本模组。
- * 这是「固化」这一步的附加价值——用户明确说过「配方做完了后不是可以固化吗」。
+ * <p><strong>刻意不是数据包结构。</strong>早先版本用 {@code data/<ns>/recipes/<path>.json}
+ * 并附 {@code pack.mcmeta}，好处是能直接丢进 {@code datapacks/}。但那等于让游戏自己再解析
+ * 一遍我们刚写完的东西：读盘要 walk 三层目录、路径拼接一路拆 namespace，而这份数据只有
+ * 本模组会读。改成扁平文件名后，读一遍就是「列一个目录 + 逐个 parse」，
+ * 名字本身就是配方 id，不需要从路径反推。
  *
  * <h2>为什么单独存 index.json</h2>
  * 冷启动时要比「硬盘上的配方」与「游戏里现在的配方」有没有差异。逐条反序列化再比内容
  * 代价与直接读文件差不多，但**指纹表可以只读一个文件就完成判定**，命中「无新增」时
- * 连 recipes 目录都不必打开——这正是用户要的「没有就直接读取硬盘上的」。
+ * 连配方目录都不必打开——这正是用户要的「没有就直接读取硬盘上的」。
  */
 public final class VanillaRecipeStore {
 
@@ -66,38 +67,84 @@ public final class VanillaRecipeStore {
         return dir().resolve("index.json");
     }
 
+    /** 配方 JSON 全放在 dir() 根下，扁平命名；本常量仅供文档/测试引用。 */
     public static Path dataDir() {
-        return dir().resolve("data");
+        return dir();
     }
 
+    /**
+     * 配方 id → 扁平文件名。
+     *
+     * <p>{@code minecraft:oak_planks} → {@code minecraft_oak_planks.json}。
+     * 冒号换成下划线是唯一必需的处理（Windows 文件名不允许冒号）；
+     * 斜杠也一并换掉，好在有些模组会用 {@code ns:path/sub_path} 这种 id。
+     * 还原时靠 {@link #idFromFileName(String)} 把第一个下划线换回冒号。
+     */
     public static Path fileOf(String recipeId) {
-        // recipeId 形如 "minecraft:oak_planks"；拆成 ns / path 后落到标准数据包位置。
-        int idx = recipeId.indexOf(':');
-        String ns = idx > 0 ? recipeId.substring(0, idx) : "minecraft";
-        String path = idx > 0 ? recipeId.substring(idx + 1) : recipeId;
-        return dataDir().resolve(ns).resolve("recipes").resolve(path + ".json");
+        return dir().resolve(fileNameOf(recipeId));
     }
 
-    /** 建好 {@code rew-recipe/} 与 {@code pack.mcmeta}，返回是否新建。 */
+    public static String fileNameOf(String recipeId) {
+        String flat = recipeId.replace(':', '_').replace('/', '_').replace('\\', '_');
+        return flat + ".json";
+    }
+
+    /**
+     * 扁平文件名 → 配方 id。
+     *
+     * <p>只把**第一个**下划线换回冒号：namespace 里不会有下划线以外的分隔符，
+     * 而 path 部分的下划线必须原样保留（{@code minecraft:oak_planks} 不能变成
+     * {@code minecraft:oak:planks}）。{@code index.json} 不在此列，调用方需自行跳过。
+     */
+    public static String idFromFileName(String fileName) {
+        String base = fileName.endsWith(".json")
+                ? fileName.substring(0, fileName.length() - 5) : fileName;
+        int us = base.indexOf('_');
+        return us > 0 ? base.substring(0, us) + ":" + base.substring(us + 1) : base;
+    }
+
+    /**
+     * 建好 {@code rew-recipe/}，返回是否新建。
+     *
+     * <p>不再写 {@code pack.mcmeta} —— 这个目录不是数据包，是本模组自己的缓存目录。
+     */
     public static boolean ensureDirs() {
         boolean created = !Files.isDirectory(dir());
         try {
-            Files.createDirectories(dataDir());
-            Path mcmeta = dir().resolve("pack.mcmeta");
-            if (!Files.isRegularFile(mcmeta)) {
-                JsonObject pack = new JsonObject();
-                JsonObject inner = new JsonObject();
-                // pack_format 15 = 1.20.1 数据包；description 出现在数据包选择界面。
-                inner.addProperty("pack_format", 15);
-                inner.addProperty("description", "rew 导出的原版配方 / Vanilla recipes exported by rew");
-                pack.add("pack", inner);
-                writeText(mcmeta, GSON.toJson(pack));
-            }
+            Files.createDirectories(dir());
+            // 老版本留下的数据包布局（data/ 与 pack.mcmeta）如果还在，清掉，
+            // 否则那些文件会永远躺在那里迷惑用户，还可能被误当成有效数据。
+            removeLegacyLayout();
         } catch (IOException e) {
             RewMod.LOGGER.error("[{}] 创建配方固化目录失败: {}", RewMod.MOD_ID, e.toString());
             return false;
         }
         return created;
+    }
+
+    /** 删掉 0.3.5 及更早版本的 {@code data/} 子树与 {@code pack.mcmeta}。 */
+    private static void removeLegacyLayout() {
+        try {
+            Path legacyMeta = dir().resolve("pack.mcmeta");
+            if (Files.isRegularFile(legacyMeta)) Files.deleteIfExists(legacyMeta);
+            Path legacyData = dir().resolve("data");
+            if (Files.isDirectory(legacyData)) {
+                List<Path> doomed = new ArrayList<>();
+                try (Stream<Path> walk = Files.walk(legacyData)) {
+                    walk.sorted(java.util.Comparator.reverseOrder()).forEach(doomed::add);
+                }
+                for (Path p : doomed) {
+                    try {
+                        Files.deleteIfExists(p);
+                    } catch (IOException ignored) {
+                        // 删不掉就算了：不阻断固化，只是留了些垃圾。
+                    }
+                }
+                RewMod.LOGGER.info("[{}] 已清理旧版数据包布局 {}", RewMod.MOD_ID, legacyData);
+            }
+        } catch (IOException e) {
+            RewMod.LOGGER.warn("[{}] 清理旧版布局失败: {}", RewMod.MOD_ID, e.toString());
+        }
     }
 
     // ------------------------------------------------------------------ 读写
@@ -130,6 +177,19 @@ public final class VanillaRecipeStore {
          * 索引文件是本模组的私有元数据，放这里最合适。
          */
         public List<String> userAdded = new ArrayList<>();
+
+        /**
+         * 全量镜像下来的配方 id（{@code /rew ss all} 写的）。
+         *
+         * <p>这些文件是**游戏自带原配方的磁盘副本**，用途是冷启动免扫描 / 人工比对 / 备份，
+         * 不是「我要覆盖它」。所以它们在 {@link com.rew.data.vanilla.VanillaRecipeInjector}
+         * 眼里既不是 {@code userAdded} 也不是 {@code modified}，不会被注入回运行库 ——
+         * 否则一次全量固化就会把所有「任意木板」这类多候选材料压成单一物品再顶替原配方。
+         */
+        public List<String> mirrored = new ArrayList<>();
+
+        /** 上一次是不是做了全量镜像（供 info / 冷启动判断用）。 */
+        public boolean fullMirror;
 
         public boolean isUsable() {
             return version == FORMAT_VERSION && recipes != null;
@@ -172,6 +232,18 @@ public final class VanillaRecipeStore {
      * @param disabledIds 需要一起落盘的禁用 id；{@code null} 表示保留索引里原有的禁用表
      */
     public static int saveAll(Iterable<VanillaRecipeSnapshot> snaps, Collection<String> disabledIds) {
+        return saveAll(snaps, disabledIds, false);
+    }
+
+    /**
+     * @param disabledIds 需要一起落盘的禁用 id；{@code null} 表示保留索引里原有的禁用表
+     * @param full        {@code true} = 全量镜像（{@code /rew ss all}）：**所有**能转成原版
+     *                    配方的条目都写盘，包括从运行库吸纳来的既有配方。这些条目记进
+     *                    {@link Index#mirrored}，不带 {@code userAdded}/{@code modified} 语义，
+     *                    所以不会被当成「覆盖」注入回运行库。
+     */
+    public static int saveAll(Iterable<VanillaRecipeSnapshot> snaps, Collection<String> disabledIds,
+                              boolean full) {
         if (!ensureDirs()) return 0;
         Index previous = loadIndex();
         Index idx = new Index();
@@ -179,6 +251,7 @@ public final class VanillaRecipeStore {
         idx.gtVersion = RewMod.gtVersion();
         idx.mcVersion = "1.20.1";
         idx.timestamp = System.currentTimeMillis();
+        idx.fullMirror = full;
         if (disabledIds != null) {
             idx.disabled = new ArrayList<>(new TreeSet<>(disabledIds));
         } else if (previous != null && previous.disabled != null) {
@@ -189,7 +262,9 @@ public final class VanillaRecipeStore {
         for (VanillaRecipeSnapshot s : snaps) {
             if (s == null || s.id == null || s.id.isEmpty()) continue;
             s.normalize();
-            if (!s.userAdded && !s.modified) continue; // 既有且没改过 → 不落盘，见方法注释
+            boolean changes = s.userAdded || s.modified;
+            // 既有且没改过 → 默认不落盘（见方法注释）；全量模式才照抄一份。
+            if (!changes && !full) continue;
             try {
                 Path f = fileOf(s.id);
                 Files.createDirectories(f.getParent());
@@ -204,7 +279,12 @@ public final class VanillaRecipeStore {
                 }
                 writeText(f, GSON.toJson(json));
                 idx.recipes.put(s.id, s.fingerprint());
-                if (s.userAdded) idx.userAdded.add(s.id);
+                if (s.userAdded) {
+                    idx.userAdded.add(s.id);
+                } else if (!changes) {
+                    // 纯镜像：既不是新建也不是覆盖，单独记一份，注入时会被跳过。
+                    idx.mirrored.add(s.id);
+                }
                 written++;
             } catch (Exception e) {
                 RewMod.LOGGER.warn("[{}] 写出配方 {} 失败: {}", RewMod.MOD_ID, s.id, e.toString());
@@ -220,15 +300,17 @@ public final class VanillaRecipeStore {
         return written;
     }
 
-    /** 删掉 {@code data/} 下不在 {@code keep} 里的配方 JSON（只删本模组自己写的那一层）。 */
+    /** 删掉目录下不在 {@code keep} 里的配方 JSON（只删本模组自己写的那一层）。 */
     private static void pruneOrphans(Set<String> keep) {
         Path root = dataDir();
         if (!Files.isDirectory(root)) return;
         List<Path> doomed = new ArrayList<>();
-        try (Stream<Path> walk = Files.walk(root)) {
-            walk.filter(p -> Files.isRegularFile(p) && p.toString().endsWith(".json"))
+        try (Stream<Path> list = Files.list(root)) {
+            list.filter(p -> Files.isRegularFile(p)
+                            && p.toString().endsWith(".json")
+                            && !p.getFileName().toString().equals("index.json"))
                     .forEach(p -> {
-                        if (!keep.contains(idFromPath(p))) doomed.add(p);
+                        if (!keep.contains(idFromFileName(p.getFileName().toString()))) doomed.add(p);
                     });
         } catch (IOException e) {
             RewMod.LOGGER.warn("[{}] 扫描孤立配方文件失败: {}", RewMod.MOD_ID, e.toString());
@@ -247,15 +329,17 @@ public final class VanillaRecipeStore {
     /**
      * 从硬盘读回全部配方。
      *
-     * <p>读的是 `data/&lt;ns&gt;/recipes` 下的 JSON 原文再反解成快照 —— 刻意不复用
+     * <p>读的是目录下的扁平 JSON 原文再反解成快照 —— 刻意不复用
      * {@code index.json} 里的指纹来构造对象，因为指纹是**校验用**的（能比对但重建不了内容）。
      */
     public static List<VanillaRecipeSnapshot> loadAll() {
         List<VanillaRecipeSnapshot> out = new ArrayList<>();
         Path root = dataDir();
         if (!Files.isDirectory(root)) return out;
-        try (Stream<Path> walk = Files.walk(root)) {
-            walk.filter(p -> Files.isRegularFile(p) && p.toString().endsWith(".json"))
+        try (Stream<Path> list = Files.list(root)) {
+            list.filter(p -> Files.isRegularFile(p)
+                            && p.toString().endsWith(".json")
+                            && !p.getFileName().toString().equals("index.json"))
                     .sorted()
                     .forEach(p -> {
                         VanillaRecipeSnapshot s = readOne(p);
@@ -390,21 +474,8 @@ public final class VanillaRecipeStore {
     }
 
     private static String idFromPath(Path file) {
-        // .../data/<ns>/recipes/<...>.json → "<ns>:<...>"
-        Path rel = dataDir().relativize(file);
-        int n = rel.getNameCount();
-        if (n < 4) return rel.toString();
-        String ns = rel.getName(0).toString();
-        StringBuilder sb = new StringBuilder();
-        for (int i = 2; i < n; i++) {
-            if (i > 2) sb.append('/');
-            String part = rel.getName(i).toString();
-            if (i == n - 1 && part.endsWith(".json")) {
-                part = part.substring(0, part.length() - 5);
-            }
-            sb.append(part);
-        }
-        return ns + ":" + sb;
+        // 扁平布局：文件名本身就是 id，只是冒号被换成了下划线。
+        return idFromFileName(file.getFileName().toString());
     }
 
     // ------------------------------------------------------------------ 增量
@@ -471,13 +542,16 @@ public final class VanillaRecipeStore {
         Index idx = loadIndex();
         java.util.Set<String> userAddedIds = idx == null || idx.userAdded == null
                 ? java.util.Set.of() : new java.util.HashSet<>(idx.userAdded);
+        java.util.Set<String> mirroredIds = idx == null || idx.mirrored == null
+                ? java.util.Set.of() : new java.util.HashSet<>(idx.mirrored);
         Map<String, VanillaRecipeSnapshot> out = new LinkedHashMap<>();
         for (VanillaRecipeSnapshot s : loadAll()) {
             if (userAddedIds.contains(s.id)) {
                 s.userAdded = true;
-            } else {
+            } else if (!mirroredIds.contains(s.id)) {
                 s.modified = true; // 写了文件的既有配方 = 被覆盖过
             }
+            // mirrored 的那批：两个标记都不打 = 纯副本，注入时会被 isEffective 挡掉。
             out.put(s.id, s);
         }
         return out;
@@ -503,6 +577,7 @@ public final class VanillaRecipeStore {
             touched |= idx.recipes.remove(recipeId) != null;
             touched |= idx.userAdded.remove(recipeId);
             touched |= idx.disabled.remove(recipeId);
+            touched |= idx.mirrored.remove(recipeId);
         }
         if (touched) {
             try {
@@ -517,7 +592,7 @@ public final class VanillaRecipeStore {
     /** 一行人类可读的路径说明，给界面的空状态提示用。 */
     public static String describePaths() {
         return "硬盘目录 " + dir().toAbsolutePath()
-                + "（结构即数据包，可直接塞进 datapacks/）";
+                + "（扁平 JSON，index.json 存指纹与禁用表）";
     }
 
     private static void writeText(Path file, String text) throws IOException {

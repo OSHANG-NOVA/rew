@@ -38,6 +38,7 @@ import java.util.function.Supplier;
  * /rew rec          打开原版配方编辑器（2×2 / 3×3 / 熔炉 / 切石机 / 锻造台）
  * /rew rr           热增量注入原版配方，跳过 GT 的 15.6 秒全量烘焙
  * /rew ss           把原版配方固化到 .minecraft/rew-recipe/，下次进游戏直接读
+ * /rew ss all       全量镜像运行库里所有原版配方到硬盘（备份/比对，不作覆盖注入）
  * </pre>
  */
 public final class RewCommands {
@@ -61,6 +62,8 @@ public final class RewCommands {
     private static Supplier<Integer> vanillaApply = () -> -1;
     /** 原版配方固化到硬盘，返回值 = 写出的条数，负数表示失败。 */
     private static Supplier<Integer> vanillaSave = () -> -1;
+    /** 原版配方全量镜像（{@code /rew ss all}），返回值 = 写出的条数，负数表示失败。 */
+    private static Supplier<Integer> vanillaSaveAll = () -> -1;
 
     public static void setOpenEditor(Supplier<Boolean> supplier) {
         openEditor = supplier;
@@ -86,6 +89,10 @@ public final class RewCommands {
         vanillaSave = supplier;
     }
 
+    public static void setVanillaSaveAll(Supplier<Integer> supplier) {
+        vanillaSaveAll = supplier;
+    }
+
     public static <S> void register(CommandDispatcher<S> dispatcher) {
         LiteralArgumentBuilder<CommandSourceStack> root = Commands.literal("rew")
                 .executes(ctx -> openMain(ctx))
@@ -97,7 +104,9 @@ public final class RewCommands {
                 .then(Commands.literal("info").executes(ctx -> info(ctx)))
                 .then(Commands.literal("rec").executes(ctx -> openRec(ctx)))
                 .then(Commands.literal("rr").executes(ctx -> rapidApply(ctx)))
-                .then(Commands.literal("ss").executes(ctx -> solidify(ctx)));
+                .then(Commands.literal("ss")
+                        .executes(ctx -> solidify(ctx, false))
+                        .then(Commands.literal("all").executes(ctx -> solidify(ctx, true))));
 
         // 用户口述里出现过 /raw gtm，作为别名一并注册，避免记错命令名时找不到入口。
         LiteralArgumentBuilder<CommandSourceStack> alias = Commands.literal("raw")
@@ -262,14 +271,15 @@ public final class RewCommands {
      * {@code /rew ss} —— solidify / save-to-disk：把内存里的原版配方固化到
      * {@code .minecraft/rew-recipe/}。
      *
-     * <p>该目录**本身就是一份合法数据包**（含 {@code pack.mcmeta}），
-     * 下次进游戏检测到没有改动就直接从硬盘读，不再重新构造。
+     * <p>默认只写「自己动过的」配方（新建 + 覆盖）。加 {@code all} 则把运行库里
+     * <strong>全部</strong>能转成原版配方的条目都镜像一份到硬盘，用于备份 / 人工比对 /
+     * 冷启动免扫描。镜像条目在索引里单独登记（{@code mirrored}），不会被当成覆盖注入回运行库。
      */
-    private static int solidify(CommandContext<CommandSourceStack> ctx) {
+    private static int solidify(CommandContext<CommandSourceStack> ctx, boolean full) {
         if (!enabled(ctx)) return 0;
         int saved = -1;
         try {
-            saved = vanillaSave.get();
+            saved = full ? vanillaSaveAll.get() : vanillaSave.get();
         } catch (Throwable t) {
             RewMod.LOGGER.error("[{}] 原版配方固化失败", RewMod.MOD_ID, t);
         }
@@ -277,8 +287,13 @@ public final class RewCommands {
             msg(ctx, "固化失败，详见日志", ChatFormatting.RED);
             return 0;
         }
-        msg(ctx, "已固化 " + saved + " 条原版配方 → .minecraft/rew-recipe/", ChatFormatting.GREEN);
-        msg(ctx, "下次进游戏只会比对增量，没有新增时直接读硬盘", ChatFormatting.GRAY);
+        if (full) {
+            msg(ctx, "已全量镜像 " + saved + " 条原版配方 → .minecraft/rew-recipe/", ChatFormatting.GREEN);
+            msg(ctx, "镜像只作备份/比对，不会被当成覆盖注入；改动仍以 /rew ss 为准", ChatFormatting.GRAY);
+        } else {
+            msg(ctx, "已固化 " + saved + " 条原版配方 → .minecraft/rew-recipe/", ChatFormatting.GREEN);
+            msg(ctx, "下次进游戏只会比对增量，没有新增时直接读硬盘", ChatFormatting.GRAY);
+        }
         return 1;
     }
 
@@ -301,6 +316,7 @@ public final class RewCommands {
         msg(ctx, "  /rew rec 原版配方编辑（2×2 / 3×3 / 熔炉等）", ChatFormatting.DARK_AQUA);
         msg(ctx, "  /rew rr  热增量注入原版配方，跳过 GT 全量烘焙", ChatFormatting.DARK_AQUA);
         msg(ctx, "  /rew ss  固化原版配方到硬盘，下次进游戏直接读", ChatFormatting.DARK_AQUA);
+        msg(ctx, "  /rew ss all  全量镜像运行库所有原版配方到硬盘（备份/比对）", ChatFormatting.DARK_AQUA);
         return 1;
     }
 

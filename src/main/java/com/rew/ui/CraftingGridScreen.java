@@ -62,6 +62,17 @@ public class CraftingGridScreen extends WidgetGroup {
 
     private final GridTransfer transfer = new GridTransfer();
 
+    /** 九宫格背景板；类型变化时按「实际用到的格子数」重新定尺寸。 */
+    private WidgetGroup plate;
+    private LabelWidget slotHintLabel;
+    /** 网格左上角原点，槽位重排时以它为基准。 */
+    private int gridOriginX;
+    private int gridOriginY;
+    /** 「边长」模式：一个框同时控制宽高。打开非正方形既有配方时自动退回宽/高两框。 */
+    private boolean squareMode = true;
+    /** 上次在合成类型下用过的边长；切到熔炉/锻造台再切回来时恢复它。 */
+    private int lastSquareSize = 3;
+
     private LabelWidget statusLabel;
     private LabelWidget typeLabel;
     private TextFieldWidget idField;
@@ -70,6 +81,8 @@ public class CraftingGridScreen extends WidgetGroup {
     private TextFieldWidget heightField;
     private TextFieldWidget experienceField;
     private TextFieldWidget cookingTimeField;
+    private LabelWidget widthCaption;
+    private LabelWidget heightCaption;
 
     public CraftingGridScreen(VanillaRecipeSnapshot snap) {
         super(0, 0, 0, 0);
@@ -136,8 +149,8 @@ public class CraftingGridScreen extends WidgetGroup {
         // ---- 九宫格 ----
         int gridX = fx + 40;
         int gridY = fy + 34;
-        // 背景板：让 9 个槽位看得出是一个整体，也标出「只有左上 w×h 生效」。
-        WidgetGroup plate = new WidgetGroup(gridX - 4, gridY - 4, 3 * SLOT + 8, 3 * SLOT + 8);
+        // 背景板：让用到的槽位看得出是一个整体。尺寸由 refreshTypeUi() 按类型重算。
+        plate = new WidgetGroup(gridX - 4, gridY - 4, 3 * SLOT + 8, 3 * SLOT + 8);
         plate.setBackground(RewTextures.subPanel());
         addWidget(plate);
 
@@ -157,6 +170,13 @@ public class CraftingGridScreen extends WidgetGroup {
                 addWidget(slot);
             }
         }
+        // 网格左上角坐标留给 refreshTypeUi() 重排用。
+        this.gridOriginX = gridX;
+        this.gridOriginY = gridY;
+
+        // 槽位语义提示（高炉只有一个输入、锻造台三格各是什么……）
+        slotHintLabel = new LabelWidget(gridX, gridY + 3 * SLOT + 3, "§8");
+        addWidget(slotHintLabel);
 
         // 产物格在九宫格右侧，用一个箭头标明方向。
         int resultX = gridX + 3 * SLOT + 28;
@@ -173,33 +193,55 @@ public class CraftingGridScreen extends WidgetGroup {
         addWidget(resultSlot);
 
         // ---- 数值区（按类型显示/隐藏内容，但控件常驻以免布局跳动）----
-        int paramY = gridY + 3 * SLOT + 12;
+        int paramY = gridY + 3 * SLOT + 18;
         addWidget(SeparatorWidget.horizontal(fx, paramY - 6, w - fx - MARGIN));
-        addWidget(new LabelWidget(fx, paramY + 3, "§7宽"));
-        widthField = new TextFieldWidget(fx + 22, paramY, 28, FIELD_H,
+
+        // 边长：新建有序配方时只出 N×N，一个框搞定；宽/高只在「打开非正方形的既有配方」时露出来。
+        widthCaption = new LabelWidget(fx, paramY + 3, "§7边长");
+        addWidget(widthCaption);
+        widthField = new TextFieldWidget(fx + 30, paramY, 28, FIELD_H,
                 () -> String.valueOf(snap.width),
                 value -> {
                     Integer v = parseInt(value);
-                    if (v != null) snap.width = Math.max(1, Math.min(3, v));
+                    if (v == null) return;
+                    int n = Math.max(1, Math.min(3, v));
+                    if (squareMode) {
+                        // 边长模式：改一个数就是 N×N。
+                        snap.width = n;
+                        snap.height = n;
+                    } else {
+                        // 非正方形：这个框就是「宽」，只动宽。
+                        snap.width = n;
+                    }
+                    refreshTypeUi();
                 });
         widthField.setClientSideWidget();
         widthField.setNumbersOnly(1, 3);
-        widthField.setHoverTooltips("有序合成的宽度（1~3），只取左上这 w×h 格");
+        widthField.setHoverTooltips("有序合成的边长（1~3）；打开非正方形配方时这里变成「宽」");
         addWidget(widthField);
 
-        addWidget(new LabelWidget(fx + 56, paramY + 3, "§7高"));
-        heightField = new TextFieldWidget(fx + 78, paramY, 28, FIELD_H,
+        // 非正方形才需要第二个框：把高单独调。
+        heightCaption = new LabelWidget(fx + 62, paramY + 3, "§7高");
+        addWidget(heightCaption);
+        heightField = new TextFieldWidget(fx + 76, paramY, 28, FIELD_H,
                 () -> String.valueOf(snap.height),
                 value -> {
                     Integer v = parseInt(value);
-                    if (v != null) snap.height = Math.max(1, Math.min(3, v));
+                    if (v != null) {
+                        snap.height = Math.max(1, Math.min(3, v));
+                        refreshTypeUi();
+                    }
                 });
         heightField.setClientSideWidget();
         heightField.setNumbersOnly(1, 3);
+        heightField.setHoverTooltips("非正方形配方的高（1~3）");
         addWidget(heightField);
 
-        addWidget(new LabelWidget(fx + 116, paramY + 3, "§7经验"));
-        experienceField = new TextFieldWidget(fx + 148, paramY, 44, FIELD_H,
+        heightCaption.setVisible(false);
+        heightField.setVisible(false);
+
+        addWidget(new LabelWidget(fx + 136, paramY + 3, "§7经验"));
+        experienceField = new TextFieldWidget(fx + 168, paramY, 44, FIELD_H,
                 () -> String.valueOf(snap.experience),
                 value -> {
                     try {
@@ -214,8 +256,8 @@ public class CraftingGridScreen extends WidgetGroup {
         experienceField.setHoverTooltips("熔炉/高炉/烟熏：每次产出的经验值");
         addWidget(experienceField);
 
-        addWidget(new LabelWidget(fx + 198, paramY + 3, "§7耗时"));
-        cookingTimeField = new TextFieldWidget(fx + 230, paramY, 48, FIELD_H,
+        addWidget(new LabelWidget(fx + 218, paramY + 3, "§7耗时"));
+        cookingTimeField = new TextFieldWidget(fx + 250, paramY, 48, FIELD_H,
                 () -> String.valueOf(snap.cookingTime),
                 value -> {
                     Integer v = parseInt(value);
@@ -225,7 +267,7 @@ public class CraftingGridScreen extends WidgetGroup {
         cookingTimeField.setNumbersOnly(1, Integer.MAX_VALUE);
         cookingTimeField.setHoverTooltips("熔炉/高炉/烟熏：烹饪耗时（tick）");
         addWidget(cookingTimeField);
-        addWidget(new LabelWidget(fx + 282, paramY + 3, "§8刻"));
+        addWidget(new LabelWidget(fx + 302, paramY + 3, "§8刻"));
 
         refreshTypeUi();
         loadFromSnapshot();
@@ -330,12 +372,25 @@ public class CraftingGridScreen extends WidgetGroup {
 
     private void switchType(String type) {
         applyToSnapshot();
+        boolean wasShaped = VanillaRecipeSnapshot.isShapedLike(snap.type);
+        boolean willShaped = VanillaRecipeSnapshot.isShapedLike(type);
         snap.type = type;
         // 切换类型不清理格子：材料留着，切回来还在。只重算宽高默认值。
-        if (VanillaRecipeSnapshot.isShapedLike(type)) {
-            snap.width = Math.max(1, Math.min(3, snap.width));
-            snap.height = Math.max(1, Math.min(3, snap.height));
+        if (willShaped) {
+            if (wasShaped) {
+                snap.width = Math.max(1, Math.min(3, snap.width));
+                snap.height = Math.max(1, Math.min(3, snap.height));
+            } else {
+                // 从熔炉/锻造台这类单输入类型切回来：把边长恢复到上次用过的值，
+                // 否则会得到一个 1×1 的合成格（既有行为里 width/height 被压成了 1）。
+                snap.width = lastSquareSize;
+                snap.height = lastSquareSize;
+            }
         } else {
+            if (wasShaped) {
+                // 离开合成时把边长记下来，切回来时接着用。
+                lastSquareSize = Math.max(1, Math.min(3, snap.width));
+            }
             snap.width = 1;
             snap.height = 1;
         }
@@ -344,16 +399,109 @@ public class CraftingGridScreen extends WidgetGroup {
         setStatus("§7类型已切到 " + typeName(type));
     }
 
+    /**
+     * 按当前类型重排网格与参数区。
+     *
+     * <p>这是 0.3.6 修的 bug 的核心：0.3.5 里切换类型只改了两个输入框的可见性，
+     * 网格永远是 3×3 全亮，于是「高炉」看着有九个输入格 —— 玩家只能靠猜哪个是真的。
+     * 现在每种类型用它真正的格子数重排：熔炉/切石机 1 格、锻造台 3 格（模板/基底/添加物）、
+     * 合成按 N×N 或全部 9 格，背景板与高亮同步收缩。
+     */
     private void refreshTypeUi() {
         typeLabel.setText("§8类型 " + typeName(snap.type)
                 + (readOnlyExisting ? " §7（既有配方，保存后覆盖）" : " §a（新建）"));
         boolean shaped = VanillaRecipeSnapshot.isShapedLike(snap.type);
         boolean cooking = VanillaRecipeSnapshot.isCooking(snap.type);
-        // TextFieldWidget 没有「禁用」概念，用可见性表达「这个类型用不上它」。
+        boolean smithing = VanillaRecipeSnapshot.isSmithing(snap.type);
+        boolean single = VanillaRecipeSnapshot.isSingleInput(snap.type);
+
+        // 非正方形既有配方：退回到「宽 × 高」两框，否则会静默把它改成正方形。
+        boolean nonSquare = shaped && snap.width != snap.height;
+        squareMode = !nonSquare;
+
+        // ---- 槽位可见性与位置 ----
+        // 单输入=1 格、锻造=3 格、合成=左上 w×h 子矩阵、无序=全部 9 格。
+        // 注意不能按「前 N 个」裁剪：宽 1 高 3 的那种配方，用到的格子是 (0,0)(1,0)(2,0)，
+        // 下标 0/3/6 —— 按个数截会把第 0/1/2 格点亮，画出一个横着的 3×1。
+        if (single || smithing) {
+            for (int i = 0; i < 9; i++) {
+                slots[i].setVisible(i < (single ? 1 : 3));
+            }
+        } else if (shaped) {
+            int w = Math.max(1, Math.min(3, snap.width));
+            int h = Math.max(1, Math.min(3, snap.height));
+            for (int r = 0; r < 3; r++) {
+                for (int c = 0; c < 3; c++) {
+                    slots[r * 3 + c].setVisible(r < h && c < w);
+                }
+            }
+        } else {
+            for (int i = 0; i < 9; i++) {
+                slots[i].setVisible(true);
+            }
+        }
+
+        // 单输入 / 锻造：一字排开，别让玩家在一个 3×3 里找那一格。
+        if (single) {
+            slots[0].setSelfPosition(gridOriginX, gridOriginY);
+        } else if (smithing) {
+            // 模板 / 基底 / 添加物按锻造台的语义从左到右排。
+            for (int i = 0; i < 3; i++) {
+                slots[i].setSelfPosition(gridOriginX + i * SLOT, gridOriginY);
+            }
+        } else {
+            for (int r = 0; r < 3; r++) {
+                for (int c = 0; c < 3; c++) {
+                    slots[r * 3 + c].setSelfPosition(gridOriginX + c * SLOT, gridOriginY + r * SLOT);
+                }
+            }
+        }
+
+        // ---- 背景板 ----
+        int plateW;
+        int plateH;
+        if (single) {
+            plateW = SLOT;
+            plateH = SLOT;
+        } else if (smithing) {
+            plateW = 3 * SLOT;
+            plateH = SLOT;
+        } else if (shaped) {
+            plateW = Math.max(1, Math.min(3, snap.width)) * SLOT;
+            plateH = Math.max(1, Math.min(3, snap.height)) * SLOT;
+        } else {
+            plateW = 3 * SLOT;
+            plateH = 3 * SLOT;
+        }
+        plate.setSize(plateW + 8, plateH + 8);
+
+        // ---- 槽位语义提示 ----
+        slotHintLabel.setText(slotHint(smithing, single, shaped));
+
+        // ---- 参数区可见性 ----
+        widthCaption.setText(squareMode ? "§7边长" : "§7宽");
+        widthCaption.setVisible(shaped);
         widthField.setVisible(shaped);
-        heightField.setVisible(shaped);
+        heightCaption.setVisible(shaped && !squareMode);
+        heightField.setVisible(shaped && !squareMode);
         experienceField.setVisible(cooking);
         cookingTimeField.setVisible(cooking);
+    }
+
+    /** 网格下方那行灰字，说明当前类型每格代表什么。 */
+    private String slotHint(boolean smithing, boolean single, boolean shaped) {
+        if (single) {
+            return "§8材料（只有一格）";
+        }
+        if (smithing) {
+            return "§8模板 ← 基底 ← 添加物";
+        }
+        if (shaped) {
+            int w = Math.max(1, Math.min(3, snap.width));
+            int h = Math.max(1, Math.min(3, snap.height));
+            return "§8只取左上 " + w + "×" + h + " 格";
+        }
+        return "§8全部非空格都是材料，位置无关";
     }
 
     private void save() {
