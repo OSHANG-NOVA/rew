@@ -57,6 +57,9 @@ public class RewEditorScreen extends WidgetGroup {
     /** 右键菜单：常驻一个隐藏实例，右键时只改内容与位置（见 PopupMenuWidget 的说明）。 */
     private final PopupMenuWidget popupMenu = new PopupMenuWidget();
 
+    /** 底部提示行。右键做了启用/禁用/删除之后回一句，避免「点了没反应」的错觉。 */
+    private LabelWidget hintLabel;
+
     private String selectedTypeId = null;
 
     public RewEditorScreen() {
@@ -105,13 +108,15 @@ public class RewEditorScreen extends WidgetGroup {
         recipeList = new ScrollListWidget<>(rightX, top + SEARCH_H + 2, rightW,
                 h - top - SEARCH_H - 2 - 24);
         recipeList.setOnClick(this::openRecipe);
+        recipeList.setOnRightClick(this::openRecipeMenu);
         addWidget(recipeList);
 
         // 内容与底部提示之间的横线。
         addWidget(SeparatorWidget.horizontal(MARGIN, h - 22, w - MARGIN * 2));
 
-        addWidget(new LabelWidget(MARGIN, h - 18,
-                "§8左键选中类型；左键点配方进入编辑器；§7右键类型可新建配方"));
+        hintLabel = new LabelWidget(MARGIN, h - 18,
+                "§8左键选中类型；左键点配方进入编辑器；§7右键配方可启用/禁用/删除");
+        addWidget(hintLabel);
 
         // 菜单必须排在控件树末尾：LDLib 从后往前分发点击，排最后才能盖住下层列表。
         addWidget(popupMenu);
@@ -235,6 +240,56 @@ public class RewEditorScreen extends WidgetGroup {
         index.putDraft(draft);
         saveState();
         UiOpenHelper.openFullScreen(new RecipeEditorScreen(draft, type), "新建配方");
+    }
+
+    /**
+     * 右键一条配方：就地启用 / 禁用 / 删除。
+     *
+     * <p>以前这些动作只能先进编辑界面再点顶栏按钮，筛完一长串配方要逐条点进去，很费手。
+     * 这里给列表一个右键菜单，常用的几个动作一步到底。
+     * 删除仍然分两类：新建且没进游戏的直接删，既有配方只能禁用（游戏自带的删不掉）。
+     */
+    private void openRecipeMenu(RecipeSnapshot snap) {
+        List<PopupMenuWidget.Item> items = new ArrayList<>();
+        items.add(new PopupMenuWidget.Item("§e编辑", () -> openRecipe(snap)));
+
+        boolean disabled = index.isDisabled(snap.id);
+        items.add(new PopupMenuWidget.Item(
+                disabled ? "§a启用" : "§c禁用",
+                () -> {
+                    index.setDisabled(snap.id, !disabled);
+                    refreshRecipes();
+                    setHint(disabled ? "§a已恢复加载：" + shortId(snap.id)
+                            : "§c已禁用：" + shortId(snap.id));
+                }));
+
+        boolean draftOnly = snap.userAdded && !index.isInGame(snap.id);
+        items.add(new PopupMenuWidget.Item(
+                draftOnly ? "§c删除" : "§c删除（= 禁用）",
+                () -> {
+                    if (draftOnly) {
+                        index.dropDraft(snap.id);
+                        index.setDisabled(snap.id, false);
+                        setHint("§a已删除：" + shortId(snap.id));
+                    } else {
+                        // 既有配方删不掉，只能让它不再加载；同时顺手清掉草稿，
+                        // 否则「已改」那份还会留在列表里显示成已修改。
+                        index.dropDraft(snap.id);
+                        index.setDisabled(snap.id, true);
+                        setHint("§c已禁用（既有配方删不掉）：" + shortId(snap.id));
+                    }
+                    refreshRecipes();
+                }));
+
+        var mc = net.minecraft.client.Minecraft.getInstance();
+        double mouseX = mc.mouseHandler.xpos() * mc.getWindow().getGuiScaledWidth() / mc.getWindow().getScreenWidth();
+        double mouseY = mc.mouseHandler.ypos() * mc.getWindow().getGuiScaledHeight() / mc.getWindow().getScreenHeight();
+        popupMenu.show((int) mouseX, (int) mouseY, items, getSize().width, getSize().height);
+    }
+
+    /** 底部提示行：右键操作后回一句，作者能确认自己刚做了什么。 */
+    private void setHint(String text) {
+        hintLabel.setText(text);
     }
 
     // ------------------------------------------------------------------ 显示

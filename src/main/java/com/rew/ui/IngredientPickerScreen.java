@@ -2,7 +2,6 @@ package com.rew.ui;
 
 import com.lowdragmc.lowdraglib.gui.widget.ButtonWidget;
 import com.lowdragmc.lowdraglib.gui.widget.LabelWidget;
-import com.lowdragmc.lowdraglib.gui.widget.TextFieldWidget;
 import com.lowdragmc.lowdraglib.gui.widget.WidgetGroup;
 
 import net.minecraft.client.Minecraft;
@@ -17,6 +16,7 @@ import com.rew.data.ContentRef;
 import com.rew.i18n.RewIcons;
 import com.rew.i18n.RewLang;
 import com.rew.search.PinyinSearch;
+import com.rew.ui.widget.NumberBox;
 import com.rew.ui.widget.ScrollListWidget;
 import com.rew.ui.widget.SearchBarWidget;
 
@@ -88,8 +88,12 @@ public class IngredientPickerScreen extends WidgetGroup {
 
     private final SearchBarWidget search;
     private final ScrollListWidget<Entry> list;
-    private final TextFieldWidget amountField;
-    private final TextFieldWidget chanceField;
+    private final NumberBox amountField;
+    private final NumberBox chanceField;
+    private final LabelWidget selectedLabel;
+
+    /** 待确认的候选项。点一行只是「选中」，按确认（按钮 / Enter）才真正回填。 */
+    private Entry pending = null;
 
     /** 数据源切换按钮上的文字；切模式时只改它，不重建整个界面。 */
     private LabelWidget modeLabel;
@@ -128,28 +132,41 @@ public class IngredientPickerScreen extends WidgetGroup {
 
         list = new ScrollListWidget<>(MARGIN, top + FIELD_H + 2, w - MARGIN * 2,
                 h - top - FIELD_H - 2 - 44);
-        list.setOnClick(this::pick);
+        // 点一行只选中；真正回填要点「确认」或按 Enter（见 select / confirmPick）。
+        list.setOnClick(this::select);
         addWidget(list);
 
         int fy = h - 40;
         addWidget(new LabelWidget(MARGIN, fy + 3, "§7数量"));
-        amountField = new TextFieldWidget(MARGIN + 34, fy, 60, FIELD_H,
-                () -> String.valueOf(existing == null ? 1L : existing.amount),
-                v -> {});
-        amountField.setClientSideWidget();
-        amountField.setNumbersOnly(1, Integer.MAX_VALUE);
+        amountField = new NumberBox(MARGIN + 34, fy, 60, FIELD_H,
+                String.valueOf(existing == null ? 1L : existing.amount), false);
         addWidget(amountField);
 
         addWidget(new LabelWidget(MARGIN + 100, fy + 3, "§7概率%"));
-        chanceField = new TextFieldWidget(MARGIN + 140, fy, 50, FIELD_H,
-                () -> existing == null || existing.isCertain() ? "100"
-                        : String.format("%.1f", existing.chance * 100.0 / existing.maxChance),
-                v -> {});
-        chanceField.setClientSideWidget();
+        chanceField = new NumberBox(MARGIN + 140, fy, 50, FIELD_H,
+                existing == null || existing.isCertain() ? "100"
+                        : trimPercent(existing.chance * 100.0 / existing.maxChance), true);
         // GT 的语义：输入侧 chance==0 = 不消耗（催化剂），而不是「永远不产出」。
         // 不写清这一点，作者填 0 之后会以为这条输入被丢掉了。
-        chanceField.setHoverTooltips("概率百分比；填 0 表示不消耗（催化剂，如编程电路、模具）");
+        chanceField.field().setHoverTooltips(
+                "概率百分比；填 0 表示不消耗（催化剂，如编程电路、模具）");
         addWidget(chanceField);
+
+        // 选中态说明：告诉作者「还没生效，要按确认」，否则他会以为点了就算选好了。
+        // 宽度按「到确认按钮为止」算，窄窗口下先截断文字，不去压按钮。
+        int confirmX = w - MARGIN - 108;
+        int selW = Math.max(20, confirmX - (MARGIN + 196) - 4);
+        selectedLabel = new LabelWidget(MARGIN + 196, fy + 3, "§7未选中");
+        selectedLabel.setSize(selW, FIELD_H);
+        addWidget(selectedLabel);
+
+        WidgetGroup confirm = new WidgetGroup(confirmX, fy, 54, FIELD_H);
+        var confirmBtn = new ButtonWidget(0, 0, 54, FIELD_H, cd -> confirmPick());
+        confirmBtn.setButtonTexture(RewTextures.button());
+        confirmBtn.setHoverTooltips("把上面选中的这一条加进配方（也可以直接按 Enter）");
+        confirm.addWidget(confirmBtn);
+        confirm.addWidget(new LabelWidget(6, 3, "§a确认"));
+        addWidget(confirm);
 
         WidgetGroup cancel = new WidgetGroup(w - MARGIN - 50, fy, 50, FIELD_H);
         var cancelBtn = new ButtonWidget(0, 0, 50, FIELD_H, cd -> onCancel.run());
@@ -273,7 +290,9 @@ public class IngredientPickerScreen extends WidgetGroup {
 
             ScrollListWidget.RowSpec<Entry> spec =
                     new ScrollListWidget.RowSpec<>(e, labelOf(e, name), 0xFFFFFF)
-                            .tooltip(tooltipOf(e, name));
+                            .tooltip(tooltipOf(e, name))
+                            // 选中态：点过的那一行高亮，作者能确认自己即将加入的是哪一条。
+                            .selected(pending != null && pending.id.equals(e.id));
             if (e.hasStack()) {
                 // 直接画真实栈：附魔光效、药水颜色、耐久条都会跟着出来。
                 spec.icon(e.stack);
@@ -318,7 +337,7 @@ public class IngredientPickerScreen extends WidgetGroup {
         if (e.hasStack()) {
             sb.append("\n§7背包中：").append(e.stack.getCount()).append(" 个");
         }
-        sb.append("\n§8左键选取；数量与概率取下方输入框");
+        sb.append("\n§8左键选中，再按「确认」或 Enter 加入；数量与概率取下方输入框");
         return sb.toString();
     }
 
@@ -329,13 +348,44 @@ public class IngredientPickerScreen extends WidgetGroup {
 
     // ------------------------------------------------------------------ 选取
 
+    /**
+     * 点一行：只是「选中」，不动配方。
+     *
+     * <p>早先这里是点一下就直接回调、界面立刻关掉，作者连数量都还没填好就被踢回上一屏。
+     * 现在改成两段式：先选中（这一行高亮），再按「确认」或 Enter 才真正回填。
+     */
+    private void select(Entry e) {
+        pending = e;
+        // 换成背包里的栈时，顺手把数量预填成那一叠的个数 —— 作者从背包拿 64 个铁锭，
+        // 多半想要 64，而不是 1。已经在输入框里手填过的数字不覆盖。
+        if (e.hasStack() && e.stack.getCount() > 1) {
+            String current = amountField.text().trim();
+            if (current.isEmpty() || "1".equals(current)) {
+                amountField.setText(String.valueOf(e.stack.getCount()));
+            }
+        }
+        if (selectedLabel != null) {
+            selectedLabel.setText("§7已选 §f" + displayNameOf(e));
+        }
+        refreshList();
+    }
+
+    /** 确认：把选中的那条按当前数量与概率交给调用方。 */
+    private void confirmPick() {
+        if (pending == null) {
+            if (selectedLabel != null) selectedLabel.setText("§e请先点一行选择");
+            return;
+        }
+        pick(pending);
+    }
+
     private void pick(Entry e) {
         ContentRef ref = new ContentRef();
         ref.capability = fluid ? "fluid" : "item";
         ref.id = e.id;
-        ref.amount = parseLong(amountField.getCurrentString(), 1L);
+        ref.amount = amountField.longValue(1L, 1L, Integer.MAX_VALUE);
         ref.maxChance = 10000;
-        ref.chance = toChance(chanceField.getCurrentString());
+        ref.chance = toChance(chanceField.doubleValue(100.0));
         // raw 留空 → 由 RecipeWriter 退化为「按 id + 数量重建」，这是新建内容的正路。
         ref.raw = "";
 
@@ -347,21 +397,35 @@ public class IngredientPickerScreen extends WidgetGroup {
         onPicked.accept(ref);
     }
 
-    private static long parseLong(String s, long def) {
-        try {
-            return Long.parseLong(s.trim());
-        } catch (Exception e) {
-            return def;
+    /**
+     * Enter = 确认。
+     *
+     * <p>顺序很关键：**先**判 Enter，再交给父类分发。原因是 LDLib 的
+     * {@code TextFieldWidget#keyPressed} 只要它拿到焦点就对任何键返回 true
+     * （见其实现 {@code keyCode != 256 && (... || isFocus())}），
+     * 于是作者刚在数量框里填完数字、顺手按回车，这次回车会被输入框吞掉，
+     * 确认动作永远轮不到。把 Enter 提到前面就解决了。
+     */
+    @Override
+    public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+        // GLFW_KEY_ENTER = 257，GLFW_KEY_KP_ENTER = 335
+        if (keyCode == 257 || keyCode == 335) {
+            confirmPick();
+            return true;
         }
+        return super.keyPressed(keyCode, scanCode, modifiers);
     }
 
-    private static int toChance(String percentText) {
-        try {
-            double pct = Double.parseDouble(percentText.trim());
-            int c = (int) Math.round(pct * 100.0);
-            return Math.max(0, Math.min(10000, c));
-        } catch (Exception e) {
-            return 10000;
+    /** 百分比文本：整数就不带小数点，避免输入框里出现一堆 .0。 */
+    private static String trimPercent(double percent) {
+        if (Math.abs(percent - Math.rint(percent)) < 0.05) {
+            return String.valueOf((long) Math.rint(percent));
         }
+        return String.format("%.1f", percent);
+    }
+
+    private static int toChance(double percent) {
+        int c = (int) Math.round(percent * 100.0);
+        return Math.max(0, Math.min(10000, c));
     }
 }

@@ -65,6 +65,11 @@ public class ContentTableWidget extends WidgetGroup {
     private Consumer<ContentRef> onEditContent = null;
     /** 点击「+」 → 请求外部打开选择器新增。参数 true=物品，false=流体。 */
     private Consumer<Boolean> onAddContent = null;
+    /** 行内数量被改动 → 通知外部（编辑器据此标脏 / 重算摘要）。 */
+    private Consumer<ContentRef> onAmountChanged = ref -> {};
+
+    /** 行首图标宽 16，数量框从 20 起宽 40，名字从 62 起。 */
+    private static final int NAME_X = 62;
 
     public ContentTableWidget(int x, int y, int width, int height,
                               String title, boolean inputSide,
@@ -92,6 +97,11 @@ public class ContentTableWidget extends WidgetGroup {
 
     public ContentTableWidget setOnAddContent(Consumer<Boolean> handler) {
         this.onAddContent = handler;
+        return this;
+    }
+
+    public ContentTableWidget setOnAmountChanged(Consumer<ContentRef> handler) {
+        this.onAmountChanged = handler == null ? ref -> {} : handler;
         return this;
     }
 
@@ -240,26 +250,41 @@ public class ContentTableWidget extends WidgetGroup {
         // 行首贴图：物品画物品，流体画流体自己的贴图。
         row.addWidget(new ContentIcon(1, (ROW_H - 16) / 2, ref, isItem));
 
-        // 行主体：显示内容摘要（数量 + 中文名 + 概率），文字让出图标的位置。
-        String summary = ref.display();
-        if (ref.tag) {
-            summary = "§b[标签] §r" + summary;
-        } else {
-            // NBT 标记：同一个物品 ID 配不同 NBT 是完全不同的东西（附魔书 / 药水 / 成书），
-            // 不标出来作者会以为这只是一本普通书。nbtSnbt() 可能解析 JSON，只调一次。
-            String snbt = ref.nbtSnbt();
-            if (snbt != null && !snbt.isEmpty()) summary = "§d[NBT] §r" + summary;
-        }
-        row.addWidget(new LabelWidget(20, 4, "§f" + summary));
+        // 行主体：显示内容摘要（中文名 + 概率），文字让出图标、数量框与删除按钮的位置。
+        String summary = summaryOf(ref);
+        row.addWidget(new LabelWidget(NAME_X, 5, "§f" + summary));
 
-        // 编辑按钮（点行本身也能编辑，这里额外给个明确的按钮）
-        ButtonWidget editBtn = new ButtonWidget(2, 1, rowW - 26, ROW_H - 2,
+        // 编辑按钮：点名字区域 → 打开选择器替换内容 / 改概率。
+        // 注意它只盖住名字这一段：早先它盖了整行，把数量框的点击全吞掉了。
+        ButtonWidget editBtn = new ButtonWidget(NAME_X - 2, 1, Math.max(20, rowW - NAME_X - 26), ROW_H - 2,
                 cd -> {
                     if (onEditContent != null) onEditContent.accept(ref);
                 });
         editBtn.setButtonTexture(RewTextures.transparent());
-        editBtn.setHoverTooltips("点击编辑该" + (isItem ? "物品" : "流体") + "（数量 / 概率 / 替换）");
+        editBtn.setHoverTooltips("点击替换内容 / 改概率；数量在左边的框里直接改");
         row.addWidget(editBtn);
+
+        // 数量框：直接在这一行里改，不必再进一次选择器。
+        //
+        // 为什么必须放在这一行里、而且用 NumberBox：早先数量只能在新加物品的那个界面上填，
+        // 加进配方之后就再也改不了了；而那个界面用的 TextFieldWidget 每帧都会把输入框
+        // 拉回取值器的值，填什么都会被瞬间重置成 1。
+        if (!ref.circuit) {
+            NumberBox amountBox = new NumberBox(20, 1, 40, ROW_H - 2, String.valueOf(ref.amount), false);
+            amountBox.field().setHoverTooltips("这一行的数量：物品 = 个数，流体 = mB");
+            // 每次改动都写回数据本身（NumberBox 的文字就是真源，所以不会打架）。
+            amountBox.setOnChanged(() -> {
+                long v = amountBox.longValue(ref.amount, 1L, Integer.MAX_VALUE);
+                if (v != ref.amount) {
+                    ref.amount = v;
+                    onAmountChanged.accept(ref);
+                }
+            });
+            row.addWidget(amountBox);
+        } else {
+            // 电路不占数量，留个说明位，避免和普通行错位看起来像漏了内容。
+            row.addWidget(new LabelWidget(20, 5, "§8[电路]"));
+        }
 
         // 删除按钮
         ButtonWidget delBtn = new ButtonWidget(rowW - 18, 1, 16, ROW_H - 2,
@@ -267,9 +292,28 @@ public class ContentTableWidget extends WidgetGroup {
         delBtn.setButtonTexture(RewTextures.button());
         delBtn.setHoverTooltips("§c删除这一行");
         row.addWidget(delBtn);
-        row.addWidget(new LabelWidget(rowW - 15, 3, "§c×"));
+        row.addWidget(new LabelWidget(rowW - 15, 4, "§c×"));
 
         return row;
+    }
+
+    /**
+     * 行的文字部分：名字 + 概率，**不带数量**。
+     *
+     * <p>数量现在由左边的独立输入框显示，文字里再写一遍「64x」会和输入框打架 ——
+     * 作者改了框里的数字，这行字不跟着变，看着像没生效。
+     */
+    private static String summaryOf(ContentRef ref) {
+        String name = ref.localizedName();
+        if (ref.tag) name = "§b[标签] §r" + name;
+        else {
+            // NBT 标记：同一个物品 ID 配不同 NBT 是完全不同的东西（附魔书 / 药水 / 成书），
+            // 不标出来作者会以为这只是一本普通书。
+            String snbt = ref.nbtSnbt();
+            if (snbt != null && !snbt.isEmpty()) name = "§d[NBT] §r" + name;
+        }
+        if (!ref.isCertain()) name = name + " §7[" + ref.chanceText() + "]";
+        return name;
     }
 
     /**

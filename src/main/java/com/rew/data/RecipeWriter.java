@@ -15,6 +15,7 @@ import com.gregtechceu.gtceu.api.recipe.content.Content;
 import com.gregtechceu.gtceu.api.recipe.ingredient.EnergyStack;
 import com.gregtechceu.gtceu.api.recipe.ingredient.FluidIngredient;
 import com.gregtechceu.gtceu.api.recipe.ingredient.IntCircuitIngredient;
+import com.gregtechceu.gtceu.api.recipe.ingredient.IntProviderIngredient;
 import com.gregtechceu.gtceu.api.recipe.ingredient.SizedIngredient;
 import com.gregtechceu.gtceu.api.registry.GTRegistries;
 import com.rew.RewMod;
@@ -209,7 +210,15 @@ public final class RecipeWriter {
         if (ref.raw != null && !ref.raw.isBlank()) {
             try {
                 JsonElement el = JsonParser.parseString(ref.raw);
-                return cap.serializer.fromJsonContent(el);
+                Content replayed = cap.serializer.fromJsonContent(el);
+                if (replayed != null) {
+                    // 回放之后必须按 ref.amount 覆写一遍数量，并且把原料「升级」成
+                    // SizedIngredient —— 两件事缺一不可，原因见 normalizeAmount 的注释。
+                    Object inner = normalizeAmount(cap, replayed.content, ref.amount);
+                    // 概率取编辑器里的值（作者可能刚改过），tierChanceBoost 沿用原始内容 ——
+                    // 那是「机器等级提升带来的概率加成」，编辑器里没有对应输入项，丢了就是有损。
+                    return new Content(inner, chance, maxChance, replayed.tierChanceBoost);
+                }
             } catch (Throwable t) {
                 RewMod.LOGGER.warn("[{}] 内容 {} 原始 JSON 解析失败，退化为按 ID 重建: {}",
                         RewMod.MOD_ID, ref.id, t.toString());
@@ -224,18 +233,24 @@ public final class RecipeWriter {
                 if (item == null) return null;
                 int count = (int) Math.max(1L, Math.min(Integer.MAX_VALUE, ref.amount));
                 ItemStack stack = new ItemStack(item, count);
-                // 有 NBT 时必须包成 SizedIngredient：它内部会走 StrictNBTIngredient，
-                // 只给 Ingredient.of(stack) 的话 NBT 断言会被丢掉，附魔书就变成空书。
                 if (ref.nbt != null && !ref.nbt.isBlank()) {
                     try {
                         stack.setTag(net.minecraft.nbt.TagParser.parseTag(ref.nbt));
-                        return new Content(SizedIngredient.create(stack), chance, maxChance, 0);
                     } catch (Throwable t) {
+                        // NBT 坏掉不该连物品一起丢掉：按无 NBT 重建，作者至少还能看到这一条。
                         RewMod.LOGGER.warn("[{}] 内容 {} 的 NBT 解析失败，退化为无 NBT 重建: {}",
                                 RewMod.MOD_ID, ref.id, t.toString());
                     }
                 }
-                return new Content(Ingredient.of(stack), chance, maxChance, 0);
+                // 数量必须交给 SizedIngredient —— 这是本模组「数量恒为 1」的根因所在。
+                //
+                // GT 取数量时只认这种类型（见 ItemRecipeCapability 里
+                //   if (ing instanceof SizedIngredient sized) count = sized.getAmount();
+                //   else count = 1;
+                // ），任何别的 Ingredient 一律按 1 计算，哪怕栈本身带着 count=64。
+                // 早先这里写的是 Ingredient.of(stack)，它对数量不敏感 ——
+                // 于是新建的配方一进游戏就只剩 1 个，作者怎么改都没用。
+                return new Content(SizedIngredient.create(stack), chance, maxChance, 0);
             }
             if (cap == FluidRecipeCapability.CAP) {
                 ResourceLocation rl = ResourceLocation.tryParse(ref.id);
@@ -249,6 +264,89 @@ public final class RecipeWriter {
             RewMod.LOGGER.warn("[{}] 内容 {} 重建失败: {}", RewMod.MOD_ID, ref.id, t.toString());
         }
         return null;
+    }
+
+    /**
+     * 让「回放出来的原料」真正带着 {@code ref.amount}。
+     *
+     * <p>这里要解决的是同一个 bug 的另一半：<b>GT 只从
+     * {@code SizedIngredient} 读数量</b>。见 {@code ItemRecipeCapability}：
+     * <pre>
+     * if (ing instanceof SizedIngredient sized) count = sized.getAmount();
+     * else if (ing instanceof IntProviderIngredient provider) count = ...;
+     * else count = 1;
+     * </pre>
+     * 也就是说，一个 <b>普通</b> {@code Ingredient}（原版配方与不少模组配方的常见写法）
+     * 无论它包着的栈写着 64 还是 1，机器都只按 1 算。
+     *
+     * <p>所以这里做两件事：
+     * <ol>
+     * <li>本来就是 {@code SizedIngredient} 的，改它的 amount；</li>
+     * <li>普通 {@code Ingredient} 的，<b>包成</b> {@code SizedIngredient}
+     * （用 {@code SizedIngredient.create(inner, amount)} 保留它原本的匹配规则 ——
+     * 标签、多选材料、NBT 断言都不动），这样数量才会被 GT 认可。</li>
+     * </ol>
+     * 编程电路（{@code IntCircuitIngredient}）与靠随机数取量的
+     * {@code IntProviderIngredient} 不能包：前者数量恒为 1 且靠 NBT 编号区分，
+     * 后者本身就在表达数量范围，包起来会把它压成一个定值。
+     */
+    private static Object normalizeAmount(RecipeCapability<?> cap, Object inner, long amount) {
+        if (inner == null) return null;
+        int target = (int) Math.max(1L, Math.min(Integer.MAX_VALUE, amount));
+
+        if (cap != ItemRecipeCapability.CAP) {
+            // 流体：数量就是 FluidIngredient 自己的字段。
+            return withAmount(inner, target);
+        }
+
+        if (inner instanceof Ingredient ing) {
+            // 这两种自带数量语义，不能包。
+            if (ing instanceof IntCircuitIngredient || ing instanceof IntProviderIngredient) {
+                return inner;
+            }
+            if (ing instanceof SizedIngredient sized) {
+                if (sized.getAmount() != target) sized.setAmount(target);
+                return sized;
+            }
+            // 普通 Ingredient：包一层，数量才会被 GT 取到。
+            try {
+                return SizedIngredient.create(ing, target);
+            } catch (Throwable t) {
+                RewMod.LOGGER.warn("[{}] 原料包装为 SizedIngredient 失败，数量可能被按 1 处理: {}",
+                        RewMod.MOD_ID, t.toString());
+                return inner;
+            }
+        }
+        return withAmount(inner, target);
+    }
+
+    /**
+     * 把数量写进已知容器（物品 {@code SizedIngredient} / 流体 {@code FluidIngredient}）。
+     *
+     * <p>物品走 {@code setAmount}（内部会把 {@code changed} 置位，缓存的 itemStacks 才会重建）；
+     * 流体那个字段是 protected，只能反射。改不动时记一条警告，不静默吞掉。
+     */
+    private static Object withAmount(Object inner, long amount) {
+        if (inner == null) return null;
+        int target = (int) Math.max(1L, Math.min(Integer.MAX_VALUE, amount));
+
+        if (inner instanceof SizedIngredient sized) {
+            if (sized.getAmount() != target) sized.setAmount(target);
+            return inner;
+        }
+        if (inner instanceof FluidIngredient) {
+            try {
+                java.lang.reflect.Field f = FluidIngredient.class.getDeclaredField("amount");
+                f.setAccessible(true);
+                if (f.getInt(inner) != target) f.setInt(inner, target);
+            } catch (Throwable t) {
+                RewMod.LOGGER.warn("[{}] 流体数量改不动（{}），将沿用原始数量 {}",
+                        RewMod.MOD_ID, t.toString(), target);
+            }
+            return inner;
+        }
+        // EU / 其他能力：数量由各自的结构表达，不在这里改。
+        return inner;
     }
 
     @Nullable

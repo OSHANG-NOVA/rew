@@ -3,6 +3,10 @@ package com.rew.data;
 import com.rew.RewConfig;
 import com.rew.RewMod;
 
+import net.minecraft.resources.ResourceLocation;
+
+import org.jetbrains.annotations.Nullable;
+
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -38,6 +42,16 @@ public final class RecipeIndex {
     private final Map<String, RecipeSnapshot> drafts = new LinkedHashMap<>();
     /** 内存禁用集合。 */
     private final Set<String> disabled = new HashSet<>();
+
+    /**
+     * 上一次扫描时，GT 真实配方库里存在的 ID 集合。
+     *
+     * <p>为什么不靠快照对象上的标记：那种标记只能是内存态，重开游戏读盘后就丢了 ——
+     * 于是一条早就进过游戏的配方，重启之后又会被当成「未固化」允许改名。
+     * 这份集合在每次 {@link #reindex()} 时从扫描结果重建，不受持久化影响，
+     * 是「这条配方是不是已经进了游戏」的唯一可靠依据。
+     */
+    private final Set<String> scannedIds = new HashSet<>();
 
     /** 搜索加速：配方 ID → 预拼小写串。 */
     private final Map<String, String> searchBlobs = new HashMap<>();
@@ -100,6 +114,7 @@ public final class RecipeIndex {
         byType.clear();
         byId.clear();
         searchBlobs.clear();
+        scannedIds.clear();
 
         if (snapshot == null) return;
 
@@ -109,6 +124,7 @@ public final class RecipeIndex {
         }
         for (RecipeSnapshot r : snapshot.recipes) {
             byId.put(r.id, r);
+            scannedIds.add(r.id);
             byType.computeIfAbsent(r.typeId, k -> new ArrayList<>()).add(r);
             searchBlobs.put(r.id, r.searchBlob());
         }
@@ -150,6 +166,8 @@ public final class RecipeIndex {
                 copy.userAdded = draft.userAdded;
                 copy.modified = !draft.userAdded;
                 copy.disabled = disabled.contains(copy.id);
+                // 能走到这里说明扫描结果里已经有同 ID 的配方了 —— 也就是「已经进游戏了」。
+                // 改名只允许还没进游戏的草稿，所以这里要把它标成已进库。
                 byId.put(copy.id, copy);
                 // byType 里那条也得指向同一个新对象，否则列表仍拿着旧快照对象。
                 List<RecipeSnapshot> list = byType.get(copy.typeId);
@@ -254,6 +272,70 @@ public final class RecipeIndex {
             list.removeIf(r -> r.id.equals(id));
         }
         searchBlobs.remove(id);
+    }
+
+    /**
+     * 丢弃一条草稿：内存里摘掉、硬盘上删掉，并让列表回到快照原本的样子。
+     *
+     * <p>为什么不能只调 {@link #removeDraft}：那样会把「被改过的既有配方」整条从列表里抹掉 ——
+     * 它原本在扫描结果里是存在的，删掉草稿应当**退回原配方**，而不是连原配方都看不见。
+     * 所以这里先摘草稿，再从扫描快照重建一遍视图，最后把禁用标记叠回去。
+     *
+     * @return 删掉的草稿文件是否存在（false 表示这条本来就没有草稿，是既有配方）
+     */
+    public synchronized boolean dropDraft(String id) {
+        boolean hadDraft = drafts.containsKey(id);
+        drafts.remove(id);
+        if (hadDraft) DraftStore.delete(id);
+        // reindex 从扫描快照重建视图（新对象，userAdded/modified 都回到默认值），
+        // applyOverlays 再把剩下那些草稿叠上去 ——
+        // 于是被删的那条要么退回扫描里的原配方，要么彻底消失（它本来就是新建的）。
+        reindex();
+        applyOverlays();
+        return hadDraft;
+    }
+
+    /** 这个 ID 是否已经出现在 GT 的真实配方库里（也就是「已进游戏」）。 */
+    public boolean isInGame(String id) {
+        return scannedIds.contains(id);
+    }
+
+    /**
+     * 给一条「新建且尚未进入游戏」的配方换 ID。
+     *
+     * <p>换 ID 不只是改个字段：草稿文件是按 ID 命名的（{@code drafts/<id>.json}），
+     * 所以旧文件要删、新文件要写，内存里的两个映射也要跟着搬。任何一步漏掉，
+     * 作者重启游戏后都会看到「改了名的配方变回原名」或者「多出一条孤儿配方」。
+     *
+     * <p>注意这里改的是**传进来的那个草稿对象本身**（它在 {@code drafts} 里），
+     * 所以调用方手里的引用会自动变成新 ID —— 编辑器界面上那个 draft 也是同一个对象。
+     *
+     * @param oldId 现在的 ID
+     * @param newId 新 ID，必须是合法的 {@code 命名空间:路径}
+     * @return 失败原因；成功返回 null
+     */
+    @Nullable
+    public synchronized String rename(String oldId, String newId) {
+        if (oldId == null || oldId.equals(newId)) return "ID 未变化";
+        ResourceLocation parsed = ResourceLocation.tryParse(newId);
+        if (parsed == null) return "ID 不合法，应形如 rew:macerator_1";
+        if (!newId.equals(parsed.toString())) {
+            return "ID 不合法，应全小写、只含 a-z 0-9 _ - . 与一个冒号";
+        }
+        if (byId.containsKey(newId) || drafts.containsKey(newId)) return "ID 已被占用：" + newId;
+
+        RecipeSnapshot draft = drafts.get(oldId);
+        if (draft == null) return "这条配方没有草稿，不能改名（只有尚未进入游戏的新配方可改）";
+        if (scannedIds.contains(oldId)) return "这条配方已进入游戏配方库，不能再改名";
+
+        drafts.remove(oldId);
+        DraftStore.delete(oldId);
+        draft.id = newId;
+        drafts.put(newId, draft);
+        DraftStore.save(draft);
+        reindex();
+        applyOverlays();
+        return null;
     }
 
     public Map<String, RecipeSnapshot> drafts() {

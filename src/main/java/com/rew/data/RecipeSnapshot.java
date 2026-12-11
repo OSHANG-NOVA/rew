@@ -60,8 +60,25 @@ public final class RecipeSnapshot {
      */
     public boolean userAdded = false;
 
-    /** 运行时标记：草稿文件路径（相对 config/rew），用于保存时定位。 */
+    /**
+     * 运行时标记：草稿文件路径（相对 config/rew），用于保存时定位。
+     */
     public transient String draftFile = "";
+
+    /**
+     * 这条配方能不能改 ID（也就是作者说的「未固化」才能改）。
+     *
+     * <p>判断依据统一走 {@link RecipeIndex#isInGame(String)}：它比对每次扫描的真实结果。
+     * 早先这里想用一个「扫描时打上的标记」来判断，但那个标记只能存在于内存里 ——
+     * 重开游戏读盘后就没了，早就进过游戏的配方会被重新当成「未固化」，改名之后
+     * 草稿与游戏里的配方就对不上。所以判断依据改成问索引，问题从根上消失。
+     *
+     * <p>只有「本工具新建」的配方才在候选内；既有配方即使没进扫描（比如刚被禁用）
+     * 也不该改名 —— 改了就等于凭空多出一条新配方，原来那条还照常加载。
+     */
+    public boolean canRename() {
+        return userAdded && !RecipeIndex.get().isInGame(id);
+    }
 
     /** 深拷贝，避免草稿编辑污染快照缓存。 */
     public RecipeSnapshot copy() {
@@ -77,6 +94,10 @@ public final class RecipeSnapshot {
         // 「新建」标记要跟着拷贝：编辑器保存时走的是 index.putDraft(draft.copy())，
         // 若这里丢掉，作者一点保存，新建的配方就退化成「已修改」。
         s.userAdded = userAdded;
+        // 禁用状态也要跟着拷贝：编辑器顶部那个「禁用 / 启用」按钮读的就是 draft.disabled，
+        // 早先没拷这一项，按钮无论什么情况都显示「禁用」，作者在编辑器里根本看不出
+        // 这条配方当前是启用还是已禁用，也就找不到「恢复启用」的入口。
+        s.disabled = disabled;
         for (ContentRef c : itemInputs) s.itemInputs.add(copyContent(c));
         for (ContentRef c : itemOutputs) s.itemOutputs.add(copyContent(c));
         for (ContentRef c : fluidInputs) s.fluidInputs.add(copyContent(c));

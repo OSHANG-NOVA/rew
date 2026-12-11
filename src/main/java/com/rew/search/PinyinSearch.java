@@ -71,8 +71,11 @@ public final class PinyinSearch {
         resolve();
         if (containsMethod == null) return false;
         try {
-            // JEC 的签名是 contains(查询串, 被查文本)，顺序不能反。
-            Object r = containsMethod.invoke(null, q, h);
+            // JEC 的签名是 contains(被搜文本, 查询串) —— 见 JEC 自己的 Match#matches：
+            //   matches(name, test) -> contains(name, test)
+            // 也就是说第一个参数是**被搜的那段文字**，第二个才是作者打的查询词。
+            // 这里早先传反了（把查询串放在前面），于是文言查询永远命中不了任何中文。
+            Object r = containsMethod.invoke(null, h, q);
             return r instanceof Boolean b && b;
         } catch (Throwable t) {
             return false;
