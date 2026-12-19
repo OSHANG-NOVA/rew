@@ -32,6 +32,10 @@ public class RewConfig {
     @Configurable.Comment("Directory (relative to the game root) that /rew kjsexpt writes scripts into.")
     public String kubejsExportDir = "kubejs/server_scripts/rew";
 
+    @Configurable
+    @Configurable.Comment("AE2 compatibility: accept other durability / same-tag GTCEu damageable tools when a pattern requires exact NBT. Applied only when AE2 is installed.")
+    public boolean aeToolNbtCompat = true;
+
     public static void init() {
         // 直接走 Configuration 的 YAML 注册。这一行原本由 nova_mainlib 的 NovaConfig 转发，
         // 但那层包装内部就是同样的调用，去掉后本模组不再需要 nova_mainlib 前置。

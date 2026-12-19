@@ -123,6 +123,12 @@ dependencies {
     // 走 Modrinth 公开 maven 按版本 ID 取件，仓库 clone 下来即可直接构建，
     // 不依赖任何本机 mavenLocal 内容。
     implementation fg.deobf("maven.modrinth:configuration:${configuration_version_id}")
+
+    // AE2 —— 仅编译期引用（Mixin 目标类）。运行时为可选依赖：没装 AE2 时对应 Mixin 由
+    // RewMixinPlugin 跳过，不抛 NoClassDefFoundError。坐标来自本机 mavenLocal（local.lib）。
+    compileOnly fg.deobf("local.lib:appliedenergistics2-forge-${ae2_version}:1.0")
+    // Mixin 注解处理器：编译期校验 @Shadow/@Inject 并生成 refmap。
+    annotationProcessor 'org.spongepowered:mixin:0.8.5:processor'
 }
 
 tasks.named('processResources', ProcessResources).configure {
@@ -153,7 +159,9 @@ tasks.named('jar', Jar).configure {
                 'Implementation-Title'    : project.name,
                 'Implementation-Version'  : project.jar.archiveVersion,
                 'Implementation-Vendor'   : mod_authors,
-                'Implementation-Timestamp': new Date().format("yyyy-MM-dd'T'HH:mm:ssZ")
+                'Implementation-Timestamp': new Date().format("yyyy-MM-dd'T'HH:mm:ssZ"),
+                // Forge 1.20.1 通过 MANIFEST 的 MixinConfigs 发现并加载 Mixin 配置。
+                'MixinConfigs'            : "${mod_id}.mixins.json"
         ])
     }
 
@@ -176,4 +184,24 @@ publishing {
 
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
+}
+
+// Mixin refmap：把 @Shadow/@Inject 里的 Mojang 名映射到正式环境的 SRG 名。
+// 与 NovaAddon 的轻量做法一致（不引入 MixinGradle 插件）。
+tasks.named('compileJava', JavaCompile).configure {
+    dependsOn 'createMcpToSrg'
+    options.compilerArgs += [
+            '-AoutRefMapFile=' + file("$buildDir/refmap/${mod_id}.refmap.json").absolutePath,
+            '-AdefaultObfuscationEnv=searge',
+            '-AmappingTypes=tsrg',
+            '-AreobfTsrgFile=' + file("$buildDir/createMcpToSrg/output.tsrg").absolutePath
+    ]
+    outputs.file("$buildDir/refmap/${mod_id}.refmap.json")
+}
+
+tasks.named('jar', Jar).configure {
+    def refmapDir = layout.buildDirectory.dir('refmap')
+    from(refmapDir) {
+        include '*.refmap.json'
+    }
 }

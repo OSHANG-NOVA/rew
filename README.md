@@ -147,7 +147,7 @@ KubeJS 仅在需要导出脚本时使用，未安装时其余功能不受影响�
 
 ## 工作原理
 
-模组通过 GregTech CEu Modern 官方提供的附属模组接口 `IGTAddon` 接入配方生成流程，不包含任何 Mixin。
+模组通过 GregTech CEu Modern 官方提供的附属模组接口 `IGTAddon` 接入配方生成流程。常规的配方编辑不依赖任何 Mixin；仅在 AE2 已安装时，才会启用下面这组可选的 AE2 兼容补丁（未安装 AE2 时这些补丁脚本自动跳过）。
 
 - 禁用配方通过 `IGTAddon#removeRecipes` 实现，命中的配方在加载阶段被移出，不进入游戏的配方表。
 - 新增与修改配方通过 `IGTAddon#addRecipes` 注入，与 GregTech 自身生成配方使用同一条数据包通路，因此执行 `/reload` 即可生效。
@@ -164,6 +164,19 @@ KubeJS 仅在需要导出脚本时使用，未安装时其余功能不受影响�
 | `useSnapshotCache` | `true` | 是否复用配方快照缓存 |
 | `alwaysRescan` | `false` | 是否每次启动都重新扫描 |
 | `kubejsExportDir` | `kubejs/server_scripts/rew` | KubeJS 脚本导出目录 |
+| `aeToolNbtCompat` | `true` | AE2 工具 NBT 兼容：下单时放宽 GTCEu 可损坏工具的 NBT 匹配（只在 AE2 已安装时生效；关闭即恢复 AE2 原生严格匹配） |
+
+## AE2 工具 NBT 兼容（可选）
+
+AE2 的合成/处理样板默认按「物品 + NBT」精确匹配 ME 仓库里的物品。GTCEu 的锤子、锯子、螺丝刀、扳手等工具每次使用都会改变 NBT（耐久），导致样板里写了某个具体 NBT 的工具在仓库里匹配不上，下单时被判定为缺少材料而无法合成。
+
+本模组提供一个只对 **GTCEu 的可损坏工具**（`gtceu:` 命名空间、且会掉耐久的物品）生效的放宽规则，对电路、模具、冲压模板（Programming Circuit / Molding / Extruder Shape）等不可损坏物品不做任何放宽：
+
+- 同一个 GTCEu 工具的其他耐久值视为可用（优先匹配）；
+- 没有同物品的其他耐久时，检查是否属于同一个物品标签，接受同标签下的其他 GTCEu 可损坏工具；
+- 该规则同时作用于 AE2 的合成计算（预览/下单）与 CPU 实际推送物料两个阶段；
+- 是否启用由 `config/rew.yaml` 中的 `aeToolNbtCompat` 控制，默认开启，可随时关闭；
+- 没有安装 AE2 时，本特性不生效也不产生依赖。
 
 ## 构建
 

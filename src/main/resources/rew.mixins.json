@@ -1,0 +1,20 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.rew.mixin",
+  "compatibilityLevel": "JAVA_17",
+  "refmap": "rew.refmap.json",
+  "plugin": "com.rew.mixin.RewMixinPlugin",
+  "mixins": [
+    "ae.AEProcessingPatternMixin",
+    "ae.CraftingSimulationStateMixin",
+    "ae.NetworkCraftingSimulationStateMixin",
+    "ae.ListCraftingInventoryMixin",
+    "ae.NetworkCraftingProvidersMixin"
+  ],
+  "client": [],
+  "server": [],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}
