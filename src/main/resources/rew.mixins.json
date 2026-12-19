@@ -6,6 +6,7 @@
   "refmap": "rew.refmap.json",
   "plugin": "com.rew.mixin.RewMixinPlugin",
   "mixins": [
+    "ae.AECraftingPatternMixin",
     "ae.AEProcessingPatternMixin",
     "ae.CraftingSimulationStateMixin",
     "ae.NetworkCraftingSimulationStateMixin",
