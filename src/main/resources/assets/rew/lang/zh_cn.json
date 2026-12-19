@@ -16,7 +16,6 @@
   "rew.vanilla.disabled_tag": "[禁用] ",
   "rew.vanilla.pick_first": "先在左侧选一条配方",
   "rew.vanilla.need_singleplayer": "当前不是单人世界",
-
   "rew.grid.title_new": "新建原版配方",
   "rew.grid.save": "保存",
   "rew.grid.back": "返回",
@@ -35,12 +34,22 @@
   "rew.grid.saved": "已保存到内存，点「热注入」让它生效",
   "rew.grid.bad_recipe": "配方无法构造：",
   "rew.grid.bad_id": "配方 ID 非法，需形如 rew:my_recipe",
-
   "rew.type.crafting_shaped": "有序合成",
   "rew.type.crafting_shapeless": "无序合成",
   "rew.type.smelting": "熔炉",
   "rew.type.blasting": "高炉",
   "rew.type.smoking": "烟熏炉",
   "rew.type.stonecutting": "切石机",
-  "rew.type.smithing_transform": "锻造台"
+  "rew.type.smithing_transform": "锻造台",
+
+  "config.rew.option.enableEditor": "启用配方编辑器",
+  "config.rew.option.enableEditor.comment.0": "是否启用 /rew 配方编辑器。",
+  "config.rew.option.useSnapshotCache": "复用配方快照缓存",
+  "config.rew.option.useSnapshotCache.comment.0": "当快照与当前 GT/MC 版本一致时，复用 config/rew/snapshot.json。",
+  "config.rew.option.alwaysRescan": "每次启动重新扫描",
+  "config.rew.option.alwaysRescan.comment.0": "每次启动都强制全量扫描，忽略缓存。",
+  "config.rew.option.kubejsExportDir": "KubeJS 导出目录",
+  "config.rew.option.kubejsExportDir.comment.0": "/rew kjsexpt 导出脚本的目录（相对游戏根目录）。",
+  "config.rew.option.aeToolNbtCompat": "AE2 工具 NBT 兼容",
+  "config.rew.option.aeToolNbtCompat.comment.0": "样板要求精确 NBT 时，允许使用其他耐久或同标签的 GTCEu 可损坏工具替代。仅在安装 AE2 时生效。"
 }

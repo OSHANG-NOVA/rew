@@ -16,7 +16,6 @@
   "rew.vanilla.disabled_tag": "[OFF] ",
   "rew.vanilla.pick_first": "Pick a recipe on the left first",
   "rew.vanilla.need_singleplayer": "Not a singleplayer world",
-
   "rew.grid.title_new": "New vanilla recipe",
   "rew.grid.save": "Save",
   "rew.grid.back": "Back",
@@ -35,12 +34,22 @@
   "rew.grid.saved": "Saved in memory, use Hot inject to apply",
   "rew.grid.bad_recipe": "Recipe cannot be built: ",
   "rew.grid.bad_id": "Invalid recipe ID, expected rew:my_recipe",
-
   "rew.type.crafting_shaped": "Shaped crafting",
   "rew.type.crafting_shapeless": "Shapeless crafting",
   "rew.type.smelting": "Furnace",
   "rew.type.blasting": "Blast furnace",
   "rew.type.smoking": "Smoker",
   "rew.type.stonecutting": "Stonecutter",
-  "rew.type.smithing_transform": "Smithing table"
+  "rew.type.smithing_transform": "Smithing table",
+
+  "config.rew.option.enableEditor": "Enable recipe editor",
+  "config.rew.option.enableEditor.comment.0": "Enable the /rew recipe editor.",
+  "config.rew.option.useSnapshotCache": "Reuse recipe snapshot cache",
+  "config.rew.option.useSnapshotCache.comment.0": "Reuse config/rew/snapshot.json when it matches the current GT/MC version.",
+  "config.rew.option.alwaysRescan": "Always rescan on launch",
+  "config.rew.option.alwaysRescan.comment.0": "Force a full rescan on every launch (ignores the cache).",
+  "config.rew.option.kubejsExportDir": "KubeJS export directory",
+  "config.rew.option.kubejsExportDir.comment.0": "Directory (relative to the game root) that /rew kjsexpt writes scripts into.",
+  "config.rew.option.aeToolNbtCompat": "AE2 tool NBT compatibility",
+  "config.rew.option.aeToolNbtCompat.comment.0": "Accept other durability / same-tag GTCEu damageable tools when a pattern requires exact NBT. Applied only when AE2 is installed."
 }

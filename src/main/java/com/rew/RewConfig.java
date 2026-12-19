@@ -17,23 +17,23 @@ public class RewConfig {
     public static RewConfig INSTANCE;
 
     @Configurable
-    @Configurable.Comment("Enable the /rew recipe editor.")
+    @Configurable.Comment(value = "Enable the /rew recipe editor.", localize = true)
     public boolean enableEditor = true;
 
     @Configurable
-    @Configurable.Comment("Reuse config/rew/snapshot.json when it matches the current GT/MC version.")
+    @Configurable.Comment(value = "Reuse config/rew/snapshot.json when it matches the current GT/MC version.", localize = true)
     public boolean useSnapshotCache = true;
 
     @Configurable
-    @Configurable.Comment("Force a full rescan on every launch (ignores the cache).")
+    @Configurable.Comment(value = "Force a full rescan on every launch (ignores the cache).", localize = true)
     public boolean alwaysRescan = false;
 
     @Configurable
-    @Configurable.Comment("Directory (relative to the game root) that /rew kjsexpt writes scripts into.")
+    @Configurable.Comment(value = "Directory (relative to the game root) that /rew kjsexpt writes scripts into.", localize = true)
     public String kubejsExportDir = "kubejs/server_scripts/rew";
 
     @Configurable
-    @Configurable.Comment("AE2 compatibility: accept other durability / same-tag GTCEu damageable tools when a pattern requires exact NBT. Applied only when AE2 is installed.")
+    @Configurable.Comment(value = "AE2 compatibility: accept other durability / same-tag GTCEu damageable tools when a pattern requires exact NBT. Applied only when AE2 is installed.", localize = true)
     public boolean aeToolNbtCompat = true;
 
     public static void init() {
